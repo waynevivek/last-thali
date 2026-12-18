@@ -1,0 +1,822 @@
+openapi: 3.1.0
+info:
+  title: LastThali API
+  version: 1.0.0
+  description: >
+    Frozen v1 API contract for LastThali (Winter Hacks 2026).
+    Single source of truth for parallel frontend (VITE_API_MODE=mock|live),
+    backend (AWS SAM, ap-south-1), and AI voice (Transcribe, Bedrock, Polly Kajal neural) work.
+
+    Settled invariants:
+    - 3 DynamoDB tables only: Listings, Pickups, Events (voice jobs live in S3 voice-jobs/{jobId}.json).
+    - AI handles language only (speech-to-draft, Hinglish pickup brief, dropout nudge text).
+    - Deterministic code + DynamoDB conditional writes enforce cutoffs, stock reservation,
+      volunteer claim races, reopen cleanup (REMOVE volunteerId, eta), and 4-digit delivery codes.
+    - Never expose the 4-digit delivery code in volunteer-facing responses.
+servers:
+  - url: https://{apiId}.execute-api.ap-south-1.amazonaws.com
+    variables:
+      apiId:
+        default: replace-with-deployed-api-id
+
+paths:
+  /voice/start:
+    post:
+      summary: Upload base64 caterer voice note and start async transcription job
+      operationId: startVoiceJob
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VoiceStartRequest'
+      responses:
+        '202':
+          description: Transcription job queued; poll GET /voice/{jobId} every 2s (surface sample fallback at 20s, timeout at 35s).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VoiceStartResponse'
+        '400':
+          description: Unsupported mediaFormat, empty audio, or payload exceeding limit.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /voice/{jobId}:
+    get:
+      summary: Poll async voice transcription + Bedrock draft extraction job
+      operationId: getVoiceJob
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Job status (processing, ready with draft + confidence, or failed).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VoiceJobResponse'
+        '404':
+          description: Unknown jobId.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /listings:
+    post:
+      summary: Create a human-confirmed surplus listing (safety checklist required)
+      operationId: createListing
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateListingRequest'
+      responses:
+        '201':
+          description: Confirmed listing created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Listing'
+        '400':
+          description: Missing safety confirmation (sealed=true, veg=true, preparedAt) or invalid pickupBy.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+    get:
+      summary: List surplus food listings sorted by closing soon and distance
+      operationId: listListings
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/ListingStatus'
+            default: open
+        - name: lat
+          in: query
+          required: false
+          schema:
+            type: number
+        - name: lng
+          in: query
+          required: false
+          schema:
+            type: number
+      responses:
+        '200':
+          description: Sorted listings feed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [listings]
+                properties:
+                  listings:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Listing'
+
+  /listings/{id}/claims:
+    post:
+      summary: Shelter reserves meals atomically from a listing
+      description: >
+        DynamoDB UpdateItem condition:
+        remaining >= :qty AND #status = :open AND pickupBy > :now.
+        On success, creates a Pickups item (status ShelterClaimed, 4-digit code)
+        and appends a SHELTER_CLAIMED event.
+      operationId: claimListingStock
+      parameters:
+        - $ref: '#/components/parameters/ResourceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ShelterClaimRequest'
+      responses:
+        '200':
+          description: Stock reserved; shelter receives the 4-digit delivery code.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ShelterClaimResponse'
+        '404':
+          description: Listing not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Insufficient stock or listing already expired/closed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockConflictResponse'
+
+  /pickups:
+    get:
+      summary: List pickups for shelter/volunteer views and tab refresh restore
+      description: >
+        Demo-profile scoping (Cognito deferred): delivery `code` is returned ONLY when
+        `shelterId` matches the pickup's owning shelter. Volunteer and unscoped responses
+        omit `code`.
+      operationId: listPickups
+      parameters:
+        - name: listingId
+          in: query
+          schema:
+            type: string
+        - name: shelterId
+          in: query
+          schema:
+            type: string
+        - name: volunteerId
+          in: query
+          schema:
+            type: string
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/PickupStatus'
+      responses:
+        '200':
+          description: Matching pickups (with `code` stripped unless scoped to owning shelter).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [pickups]
+                properties:
+                  pickups:
+                    type: array
+                    items:
+                      oneOf:
+                        - $ref: '#/components/schemas/ShelterPickup'
+                        - $ref: '#/components/schemas/VolunteerPickup'
+
+  /pickups/{id}:
+    get:
+      summary: Fetch one pickup and its chronological Events timeline
+      description: >
+        Pass `shelterId` matching the owning shelter to include `code`.
+        Otherwise `code` is omitted.
+      operationId: getPickup
+      parameters:
+        - $ref: '#/components/parameters/ResourceId'
+        - name: shelterId
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Pickup detail and timeline events.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [pickup, events]
+                properties:
+                  pickup:
+                    oneOf:
+                      - $ref: '#/components/schemas/ShelterPickup'
+                      - $ref: '#/components/schemas/VolunteerPickup'
+                  events:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/PickupEvent'
+        '404':
+          description: Pickup not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /pickups/{id}/claim:
+    post:
+      summary: Volunteer atomic claim race
+      description: >
+        DynamoDB UpdateItem condition:
+        attribute_not_exists(volunteerId) AND #status IN (:shelterClaimed, :reopened).
+        On win, sets volunteerId, volunteerName, eta, status=Assigned, increments version,
+        appends VOLUNTEER_CLAIMED event, and generates Hinglish brief (Bedrock + Polly Kajal neural)
+        capped at 4s inline with fallback to a deterministic template + cached generic S3 MP3.
+        Never returns `code`.
+      operationId: claimPickup
+      parameters:
+        - $ref: '#/components/parameters/ResourceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VolunteerClaimRequest'
+      responses:
+        '200':
+          description: Volunteer won the claim race; returns pickup (without `code`) and audio brief.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VolunteerClaimResponse'
+        '404':
+          description: Pickup not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Another volunteer already claimed this pickup, or status is not claimable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClaimConflictResponse'
+
+  /pickups/{id}/drop:
+    post:
+      summary: Volunteer drops an active pickup so it reopens for re-claim
+      description: >
+        DynamoDB UpdateItem condition:
+        volunteerId = :volunteerId AND #status IN (:assigned, :enRoute).
+        MUST execute `REMOVE volunteerId, volunteerName, eta` and `SET #status = :reopened, version = version + :one`
+        so future claims pass `attribute_not_exists(volunteerId)`.
+        Watchdog reopens past `eta + grace` MUST execute the same `REMOVE` clause.
+        Appends DROPPED event and triggers Telegram nudge (text drafted by Bedrock, target picked deterministically).
+      operationId: dropPickup
+      parameters:
+        - $ref: '#/components/parameters/ResourceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DropPickupRequest'
+      responses:
+        '200':
+          description: Pickup reopened and next volunteer notified.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [pickup]
+                properties:
+                  pickup:
+                    $ref: '#/components/schemas/VolunteerPickup'
+        '404':
+          description: Pickup not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Caller does not own this pickup or status cannot be dropped.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusConflictResponse'
+
+  /pickups/{id}/status:
+    post:
+      summary: Advance pickup status (EnRoute, PickedUp, Delivered)
+      description: >
+        Allowed transitions:
+        - Assigned -> EnRoute (volunteer)
+        - Assigned | EnRoute -> PickedUp (volunteer)
+        - PickedUp -> Delivered (volunteer; requires DynamoDB condition `#status = :pickedUp AND code = :code`)
+        Volunteer responses never include `code`.
+      operationId: updatePickupStatus
+      parameters:
+        - $ref: '#/components/parameters/ResourceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdatePickupStatusRequest'
+      responses:
+        '200':
+          description: Status updated and event appended.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [pickup]
+                properties:
+                  pickup:
+                    oneOf:
+                      - $ref: '#/components/schemas/VolunteerPickup'
+                      - $ref: '#/components/schemas/ShelterPickup'
+        '404':
+          description: Pickup not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Invalid 4-digit delivery code, disallowed status transition, or non-owner caller.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusConflictResponse'
+
+  /impact:
+    get:
+      summary: Aggregate impact counters derived from Pickups and Events
+      operationId: getImpact
+      responses:
+        '200':
+          description: Current rescued meals, shelters served, completed pickups, and re-routes.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImpactStats'
+
+components:
+  parameters:
+    ResourceId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+
+  schemas:
+    ListingStatus:
+      type: string
+      enum: [open, claimed, expired]
+
+    PickupStatus:
+      type: string
+      enum: [ShelterClaimed, Assigned, EnRoute, PickedUp, Delivered, Reopened, Expired]
+
+    MediaFormat:
+      type: string
+      enum: [webm, mp4, wav, ogg]
+
+    ListingSource:
+      type: string
+      enum: [voice, sample, manual]
+
+    VoiceStartRequest:
+      type: object
+      required: [audioBase64, mediaFormat, catererId]
+      properties:
+        audioBase64:
+          type: string
+          description: Base64-encoded 15s audio clip (~100-300 KB typical, max 4 MB decoded).
+        mediaFormat:
+          $ref: '#/components/schemas/MediaFormat'
+        catererId:
+          type: string
+
+    VoiceStartResponse:
+      type: object
+      required: [jobId, status]
+      properties:
+        jobId:
+          type: string
+        status:
+          type: string
+          const: processing
+
+    ListingDraft:
+      type: object
+      required: [foodType, quantity, preparedAt, pickupBy, address, lat, lng, veg, sealed]
+      properties:
+        foodType:
+          type: string
+        quantity:
+          type: integer
+          minimum: 1
+        preparedAt:
+          type: string
+          format: date-time
+        pickupBy:
+          type: string
+          format: date-time
+        address:
+          type: string
+        gateNote:
+          type: string
+        lat:
+          type: number
+        lng:
+          type: number
+        veg:
+          type: boolean
+        sealed:
+          type: boolean
+
+    VoiceJobResponse:
+      oneOf:
+        - type: object
+          required: [jobId, status, stage]
+          properties:
+            jobId:
+              type: string
+            status:
+              type: string
+              const: processing
+            stage:
+              type: string
+              enum: [transcribing, drafting]
+        - type: object
+          required: [jobId, status, transcript, draft, confidence, lowConfidenceFields, source]
+          properties:
+            jobId:
+              type: string
+            status:
+              type: string
+              const: ready
+            transcript:
+              type: string
+            draft:
+              $ref: '#/components/schemas/ListingDraft'
+            confidence:
+              type: object
+              additionalProperties:
+                type: number
+                minimum: 0
+                maximum: 1
+            lowConfidenceFields:
+              type: array
+              items:
+                type: string
+            source:
+              type: string
+              const: voice
+        - type: object
+          required: [jobId, status, error, message]
+          properties:
+            jobId:
+              type: string
+            status:
+              type: string
+              const: failed
+            error:
+              type: string
+              enum: [TRANSCRIBE_FAILED, BEDROCK_FAILED, TIMEOUT]
+            message:
+              type: string
+
+    CreateListingRequest:
+      type: object
+      required: [catererId, catererName, foodType, quantity, preparedAt, pickupBy, address, lat, lng, sealed, veg, source]
+      properties:
+        catererId:
+          type: string
+        catererName:
+          type: string
+        foodType:
+          type: string
+        quantity:
+          type: integer
+          minimum: 1
+        preparedAt:
+          type: string
+          format: date-time
+        pickupBy:
+          type: string
+          format: date-time
+        address:
+          type: string
+        gateNote:
+          type: string
+        lat:
+          type: number
+        lng:
+          type: number
+        sealed:
+          type: boolean
+          const: true
+        veg:
+          type: boolean
+          const: true
+        source:
+          $ref: '#/components/schemas/ListingSource'
+        transcriptKey:
+          type: string
+
+    Listing:
+      type: object
+      required: [id, catererId, catererName, foodType, quantity, remaining, preparedAt, pickupBy, address, lat, lng, sealed, veg, status, source, createdAt]
+      properties:
+        id:
+          type: string
+        catererId:
+          type: string
+        catererName:
+          type: string
+        foodType:
+          type: string
+        quantity:
+          type: integer
+        remaining:
+          type: integer
+        preparedAt:
+          type: string
+          format: date-time
+        pickupBy:
+          type: string
+          format: date-time
+        address:
+          type: string
+        gateNote:
+          type: string
+        lat:
+          type: number
+        lng:
+          type: number
+        sealed:
+          type: boolean
+        veg:
+          type: boolean
+        status:
+          $ref: '#/components/schemas/ListingStatus'
+        source:
+          $ref: '#/components/schemas/ListingSource'
+        transcriptKey:
+          type: string
+        distanceKm:
+          type: number
+        createdAt:
+          type: string
+          format: date-time
+
+    ShelterClaimRequest:
+      type: object
+      required: [shelterId, shelterName, quantity]
+      properties:
+        shelterId:
+          type: string
+        shelterName:
+          type: string
+        quantity:
+          type: integer
+          minimum: 1
+
+    BasePickup:
+      type: object
+      required: [id, listingId, shelterId, shelterName, quantity, status, version, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+        listingId:
+          type: string
+        shelterId:
+          type: string
+        shelterName:
+          type: string
+        quantity:
+          type: integer
+        volunteerId:
+          type: [string, 'null']
+        volunteerName:
+          type: [string, 'null']
+        eta:
+          type: [string, 'null']
+          format: date-time
+        status:
+          $ref: '#/components/schemas/PickupStatus'
+        version:
+          type: integer
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    VolunteerPickup:
+      allOf:
+        - $ref: '#/components/schemas/BasePickup'
+      description: Volunteer-facing pickup shape. MUST NOT contain `code`.
+
+    ShelterPickup:
+      allOf:
+        - $ref: '#/components/schemas/BasePickup'
+        - type: object
+          required: [code]
+          properties:
+            code:
+              type: string
+              pattern: '^[0-9]{4}$'
+              description: 4-digit delivery handoff code visible only to the owning shelter.
+
+    ShelterClaimResponse:
+      type: object
+      required: [pickup, listing]
+      properties:
+        pickup:
+          $ref: '#/components/schemas/ShelterPickup'
+        listing:
+          type: object
+          required: [id, remaining, status]
+          properties:
+            id:
+              type: string
+            remaining:
+              type: integer
+            status:
+              $ref: '#/components/schemas/ListingStatus'
+
+    StockConflictResponse:
+      type: object
+      required: [error, remaining, requested, status]
+      properties:
+        error:
+          type: string
+          enum: [INSUFFICIENT_STOCK, LISTING_EXPIRED]
+        remaining:
+          type: integer
+        requested:
+          type: integer
+        status:
+          $ref: '#/components/schemas/ListingStatus'
+        message:
+          type: string
+
+    VolunteerClaimRequest:
+      type: object
+      required: [volunteerId, volunteerName, eta]
+      properties:
+        volunteerId:
+          type: string
+        volunteerName:
+          type: string
+        eta:
+          type: string
+          format: date-time
+
+    PickupBrief:
+      type: object
+      required: [text, audioUrl, cached]
+      properties:
+        text:
+          type: string
+        audioUrl:
+          type: string
+          format: uri
+        cached:
+          type: boolean
+          description: True when Bedrock/Polly exceeded 4s or errored and deterministic template + cached S3 MP3 was returned.
+
+    VolunteerClaimResponse:
+      type: object
+      required: [pickup, brief]
+      properties:
+        pickup:
+          $ref: '#/components/schemas/VolunteerPickup'
+        brief:
+          $ref: '#/components/schemas/PickupBrief'
+
+    ClaimConflictResponse:
+      type: object
+      required: [error, winner, eta, status]
+      properties:
+        error:
+          type: string
+          enum: [ALREADY_CLAIMED, INVALID_STATUS]
+        winner:
+          type: [object, 'null']
+          required: [volunteerId, name]
+          properties:
+            volunteerId:
+              type: string
+            name:
+              type: string
+        eta:
+          type: [string, 'null']
+          format: date-time
+        status:
+          $ref: '#/components/schemas/PickupStatus'
+        message:
+          type: string
+
+    DropPickupRequest:
+      type: object
+      required: [volunteerId]
+      properties:
+        volunteerId:
+          type: string
+        reason:
+          type: string
+
+    UpdatePickupStatusRequest:
+      type: object
+      required: [actorId, role, status]
+      properties:
+        actorId:
+          type: string
+        role:
+          type: string
+          enum: [volunteer, shelter]
+        status:
+          type: string
+          enum: [EnRoute, PickedUp, Delivered]
+        code:
+          type: string
+          pattern: '^[0-9]{4}$'
+          description: Required when status is Delivered.
+
+    StatusConflictResponse:
+      type: object
+      required: [error, status]
+      properties:
+        error:
+          type: string
+          enum: [INVALID_CODE, INVALID_TRANSITION, NOT_OWNER, INVALID_STATUS]
+        status:
+          $ref: '#/components/schemas/PickupStatus'
+        message:
+          type: string
+
+    PickupEvent:
+      type: object
+      required: [pickupId, sk, type, actor, message, at]
+      properties:
+        pickupId:
+          type: string
+        sk:
+          type: string
+          description: DynamoDB sort key formatted as `{at}#{eventId}`.
+        type:
+          type: string
+          enum: [SHELTER_CLAIMED, VOLUNTEER_CLAIMED, EN_ROUTE, PICKED_UP, DELIVERED, DROPPED, REOPENED_TIMEOUT, EXPIRED]
+        actor:
+          type: string
+        message:
+          type: string
+        at:
+          type: string
+          format: date-time
+
+    ImpactStats:
+      type: object
+      required: [mealsRescued, sheltersServed, pickupsCompleted, reroutes]
+      properties:
+        mealsRescued:
+          type: integer
+        sheltersServed:
+          type: integer
+        pickupsCompleted:
+          type: integer
+        reroutes:
+          type: integer
+
+    ErrorResponse:
+      type: object
+      required: [error, message]
+      properties:
+        error:
+          type: string
+        message:
+          type: string
