@@ -119,6 +119,7 @@ Resources:
     Properties:
       CodeUri: src/
       Handler: handler.handler
+      Timeout: 26
       Policies:
         - DynamoDBCrudPolicy:
             TableName: !Ref ListingsTable
@@ -128,6 +129,16 @@ Resources:
             TableName: !Ref EventsTable
         - S3CrudPolicy:
             BucketName: !Ref AudioBucket
+        - Statement:
+            - Effect: Allow
+              Action:
+                - transcribe:StartTranscriptionJob
+                - transcribe:GetTranscriptionJob
+              Resource: "*"
+            - Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+              Resource: "*"
       Events:
         CreateListing:
           Type: HttpApi
@@ -159,6 +170,18 @@ Resources:
             ApiId: !Ref HttpApi
             Path: /pickups/{id}/claim
             Method: POST
+        StartVoiceJob:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /voice/start
+            Method: POST
+        GetVoiceJob:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /voice/{jobId}
+            Method: GET
 
 Outputs:
   ApiBaseUrl:

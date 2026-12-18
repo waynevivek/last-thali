@@ -132,6 +132,71 @@ export interface ClaimConflictDetails {
   message?: string;
 }
 
+export type MediaFormat = "webm" | "mp4" | "wav" | "ogg";
+
+export interface VoiceStartRequest {
+  audioBase64: string;
+  mediaFormat: MediaFormat;
+  catererId: string;
+}
+
+export interface VoiceStartResponse {
+  jobId: string;
+  status: "processing";
+}
+
+export interface ListingDraft {
+  foodType: string;
+  quantity: number;
+  preparedAt: string;
+  pickupBy: string;
+  address: string;
+  gateNote?: string;
+  lat: number;
+  lng: number;
+  veg: boolean;
+  sealed: boolean;
+}
+
+export interface VoiceProcessingJob {
+  jobId: string;
+  status: "processing";
+  stage: "transcribing" | "drafting";
+}
+
+export interface VoiceReadyJob {
+  jobId: string;
+  status: "ready";
+  transcript: string;
+  draft: ListingDraft;
+  confidence: Record<string, number>;
+  lowConfidenceFields: string[];
+  source: "voice";
+}
+
+export interface VoiceFailedJob {
+  jobId: string;
+  status: "failed";
+  error: "TRANSCRIBE_FAILED" | "BEDROCK_FAILED" | "TIMEOUT";
+  message: string;
+}
+
+export type VoiceJobResponse =
+  | VoiceProcessingJob
+  | VoiceReadyJob
+  | VoiceFailedJob;
+
+export interface SampleVoiceDraft {
+  jobId: string;
+  status: "ready";
+  transcript: string;
+  draft: ListingDraft;
+  confidence: Record<string, number>;
+  lowConfidenceFields: string[];
+  source: "sample";
+  tag: "Sample demo draft";
+}
+
 export interface ApiErrorBody {
   error: string;
   message?: string;
@@ -175,4 +240,6 @@ export interface LastThaliApi {
     pickupId: string,
     input: VolunteerClaimRequest
   ): Promise<VolunteerClaimResponse>;
+  startVoiceJob(input: VoiceStartRequest): Promise<VoiceStartResponse>;
+  getVoiceJob(jobId: string): Promise<VoiceJobResponse>;
 }

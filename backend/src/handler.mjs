@@ -1,7 +1,11 @@
 import { createApp } from "./app.mjs";
 import { createDynamoStore } from "./store.mjs";
+import { createVoiceRuntime } from "./voiceRuntime.mjs";
 
-const app = createApp({ store: createDynamoStore() });
+const app = createApp({
+  store: createDynamoStore(),
+  ...createVoiceRuntime(),
+});
 
 function parseBody(event) {
   if (!event.body) return undefined;

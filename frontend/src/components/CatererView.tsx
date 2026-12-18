@@ -1,9 +1,56 @@
-import { useState, type FormEvent } from "react";
-import type { DemoProfile, LastThaliApi, Listing } from "../types";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import type {
+  DemoProfile,
+  LastThaliApi,
+  Listing,
+  ListingDraft,
+  ListingSource,
+} from "../types";
+import { SAMPLE_DRAFT_TAG, createSampleVoiceDraft } from "../voice/sampleVoiceDraft";
+import { useVoiceRecorder } from "../voice/useVoiceRecorder";
+import {
+  canUseSampleNote,
+  createInitialVoicePollingState,
+  startVoicePolling,
+  type VoicePollingController,
+  type VoicePollingState,
+} from "../voice/voicePolling";
+
+const FIELD_LABELS: Record<string, string> = {
+  foodType: "food description",
+  quantity: "meal count",
+  preparedAt: "prepared time",
+  pickupBy: "pickup cutoff",
+  address: "pickup address",
+  gateNote: "gate note",
+  lat: "latitude",
+  lng: "longitude",
+  veg: "vegetarian check",
+  sealed: "sealed check",
+};
+
+const PROGRESS_STEPS = ["Uploading", "Transcribing", "Drafting"] as const;
+
+interface DraftMeta {
+  source: "voice" | "sample";
+  jobId: string;
+  transcript: string;
+  tag?: string;
+  confidence: Record<string, number>;
+  lowConfidenceFields: string[];
+  lat: number;
+  lng: number;
+}
 
 function toLocalInputValue(date: Date): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function isoToLocalInputValue(iso: string): string | null {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return null;
+  return toLocalInputValue(new Date(ms));
 }
 
 function defaultTimes() {
@@ -14,6 +61,17 @@ function defaultTimes() {
     preparedAt: toLocalInputValue(prepared),
     pickupBy: toLocalInputValue(cutoff),
   };
+}
+
+function fieldLabel(field: string): string {
+  return FIELD_LABELS[field] ?? field;
+}
+
+function progressIndex(stage: VoicePollingState["stage"]): number {
+  if (stage === "uploading") return 0;
+  if (stage === "transcribing") return 1;
+  if (stage === "drafting") return 2;
+  return 3;
 }
 
 interface CatererViewProps {
@@ -36,7 +94,158 @@ export function CatererView({ api, profile, onCreated }: CatererViewProps) {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<Listing | null>(null);
 
+  const [mode, setMode] = useState<"voice" | "manual">("voice");
+  const [listingSource, setListingSource] = useState<ListingSource>("manual");
+  const [draftMeta, setDraftMeta] = useState<DraftMeta | null>(null);
+  const draftMetaRef = useRef<DraftMeta | null>(null);
+  const [voiceState, setVoiceState] = useState<VoicePollingState>(() =>
+    createInitialVoicePollingState()
+  );
+  const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
+  const voiceControllerRef = useRef<VoicePollingController | null>(null);
+  const handledReadyRef = useRef<string | null>(null);
+
   const checklistComplete = sealed && veg && preparedAt.trim().length > 0;
+
+  function updateDraftMeta(meta: DraftMeta | null) {
+    draftMetaRef.current = meta;
+    setDraftMeta(meta);
+  }
+
+  function applyDraft(draft: ListingDraft, meta: DraftMeta) {
+    setFoodType(draft.foodType ?? "");
+    setQuantity(Number.isFinite(draft.quantity) ? String(draft.quantity) : "");
+    setPreparedAt((previous) => isoToLocalInputValue(draft.preparedAt) ?? previous);
+    setPickupBy((previous) => isoToLocalInputValue(draft.pickupBy) ?? previous);
+    setAddress(draft.address ?? "");
+    setGateNote(draft.gateNote ?? "");
+    updateDraftMeta(meta);
+  }
+
+  const recorder = useVoiceRecorder({
+    onComplete: (recording) => {
+      beginVoiceJob(recording.base64, recording.mediaFormat);
+    },
+  });
+
+  useEffect(() => {
+    return () => {
+      voiceControllerRef.current?.cancel();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (voiceState.stage !== "ready" || !voiceState.result) return;
+    const ready = voiceState.result;
+    const key = `${ready.jobId}:ready`;
+    if (handledReadyRef.current === key) return;
+    handledReadyRef.current = key;
+
+    const replacedSample = draftMetaRef.current?.source === "sample";
+    applyDraft(ready.draft, {
+      source: "voice",
+      jobId: ready.jobId,
+      transcript: ready.transcript,
+      confidence: ready.confidence,
+      lowConfidenceFields: [...ready.lowConfidenceFields],
+      lat: ready.draft.lat,
+      lng: ready.draft.lng,
+    });
+    setListingSource("voice");
+    setMode("voice");
+    setVoiceNotice(
+      replacedSample
+        ? "Live voice draft arrived and replaced the sample demo draft. Review the fields and complete the safety checklist."
+        : "Voice draft ready — review highlighted fields, edit if needed, and complete the human safety checklist."
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [voiceState.stage, voiceState.result]);
+
+  function beginVoiceJob(audioBase64: string, mediaFormat: "webm" | "mp4" | "wav" | "ogg") {
+    voiceControllerRef.current?.cancel();
+    handledReadyRef.current = null;
+    updateDraftMeta(null);
+    setListingSource("manual");
+    setVoiceNotice(null);
+    setError(null);
+    setSuccess(null);
+
+    const controller = startVoicePolling({
+      api,
+      audioBase64,
+      mediaFormat,
+      catererId: profile.id,
+      onState: (state) => setVoiceState(state),
+    });
+    voiceControllerRef.current = controller;
+  }
+
+  function switchToManual() {
+    recorder.cancel();
+    voiceControllerRef.current?.cancel();
+    voiceControllerRef.current = null;
+    handledReadyRef.current = null;
+    setVoiceState(createInitialVoicePollingState());
+    setMode("manual");
+    updateDraftMeta(null);
+    setListingSource("manual");
+    setVoiceNotice(null);
+    setError(null);
+  }
+
+  function handleUseSampleNote() {
+    const sample = createSampleVoiceDraft(new Date(), {
+      lat: profile.lat,
+      lng: profile.lng,
+      address: profile.address,
+    });
+    applyDraft(sample.draft, {
+      source: "sample",
+      jobId: sample.jobId,
+      transcript: sample.transcript,
+      tag: sample.tag,
+      confidence: sample.confidence,
+      lowConfidenceFields: [...sample.lowConfidenceFields],
+      lat: sample.draft.lat,
+      lng: sample.draft.lng,
+    });
+    setListingSource("sample");
+    setMode("voice");
+    setVoiceNotice(
+      "Sample demo draft loaded. Live voice polling continues in the background until 35s — edit fields and complete the safety checklist before posting."
+    );
+  }
+
+  async function handleStartRecording() {
+    setError(null);
+    setSuccess(null);
+    setVoiceNotice(null);
+    voiceControllerRef.current?.cancel();
+    voiceControllerRef.current = null;
+    handledReadyRef.current = null;
+    setVoiceState(createInitialVoicePollingState());
+    updateDraftMeta(null);
+    setListingSource("manual");
+    await recorder.start();
+  }
+
+  function handleCancelRecording() {
+    recorder.cancel();
+    setVoiceNotice(null);
+  }
+
+  function clearLowConfidence(field: string) {
+    const meta = draftMetaRef.current;
+    if (!meta || !meta.lowConfidenceFields.includes(field)) return;
+    updateDraftMeta({
+      ...meta,
+      lowConfidenceFields: meta.lowConfidenceFields.filter((item) => item !== field),
+    });
+  }
+
+  function isLowConfidence(field: string): boolean {
+    return draftMeta?.lowConfidenceFields.includes(field) ?? false;
+  }
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -54,6 +263,17 @@ export function CatererView({ api, profile, onCreated }: CatererViewProps) {
       return;
     }
 
+    const preparedDate = new Date(preparedAt);
+    const cutoffDate = new Date(pickupBy);
+    if (
+      !Number.isFinite(preparedDate.getTime()) ||
+      !Number.isFinite(cutoffDate.getTime())
+    ) {
+      setError("Enter valid prepared time and pickup cutoff.");
+      return;
+    }
+
+    const meta = draftMetaRef.current;
     setSubmitting(true);
     try {
       const created = await api.createListing({
@@ -61,19 +281,30 @@ export function CatererView({ api, profile, onCreated }: CatererViewProps) {
         catererName: profile.name,
         foodType,
         quantity: parsedQty,
-        preparedAt: new Date(preparedAt).toISOString(),
-        pickupBy: new Date(pickupBy).toISOString(),
+        preparedAt: preparedDate.toISOString(),
+        pickupBy: cutoffDate.toISOString(),
         address,
         gateNote: gateNote.trim() || undefined,
-        lat: profile.lat,
-        lng: profile.lng,
+        lat: meta?.lat ?? profile.lat,
+        lng: meta?.lng ?? profile.lng,
         sealed: true,
         veg: true,
-        source: "manual",
+        source: listingSource,
+        transcriptKey:
+          meta?.source === "voice"
+            ? `voice-jobs/${meta.jobId}.json`
+            : undefined,
       });
       setSuccess(created);
       setSealed(false);
       setVeg(false);
+      voiceControllerRef.current?.cancel();
+      voiceControllerRef.current = null;
+      handledReadyRef.current = null;
+      setVoiceState(createInitialVoicePollingState());
+      updateDraftMeta(null);
+      setVoiceNotice(null);
+      setListingSource("manual");
       onCreated(created);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not post listing.");
@@ -82,77 +313,371 @@ export function CatererView({ api, profile, onCreated }: CatererViewProps) {
     }
   }
 
+  const voiceActive =
+    voiceState.stage === "uploading" ||
+    voiceState.stage === "transcribing" ||
+    voiceState.stage === "drafting";
+  const stageIndex = progressIndex(voiceState.stage);
+  const showSampleFallback = mode === "voice" && canUseSampleNote(voiceState);
+  const headerPill =
+    draftMeta?.source === "sample"
+      ? SAMPLE_DRAFT_TAG
+      : mode === "manual"
+        ? "Manual entry"
+        : draftMeta?.source === "voice"
+          ? "Voice draft"
+          : "Voice note";
+
   return (
     <section className="card">
       <div className="section-head">
         <h2>Post surplus meals</h2>
-        <span className="pill pill-muted">Manual entry</span>
+        <span
+          className={`pill ${draftMeta?.source === "sample" ? "pill-sample" : "pill-muted"}`}
+        >
+          {headerPill}
+        </span>
       </div>
       <p className="muted">
-        Voice-to-draft arrives in Ticket #8. Every listing stays gated by the human
-        safety checklist below before shelters can see it.
+        Speak in Hinglish for 15 seconds or type manually. AI drafts the listing;
+        you edit highlighted fields and stay in control of the human safety
+        checklist.
       </p>
 
+      <div className="mode-toggle" role="tablist" aria-label="Listing input mode">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === "voice"}
+          className={`mode-btn ${mode === "voice" ? "active" : ""}`}
+          onClick={() => setMode("voice")}
+        >
+          Voice note (15s)
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === "manual"}
+          className={`mode-btn ${mode === "manual" ? "active" : ""}`}
+          onClick={switchToManual}
+        >
+          Type manually
+        </button>
+      </div>
+
+      {mode === "voice" && (
+        <div className="voice-panel">
+          {draftMeta?.source === "sample" && (
+            <div className="sample-banner" role="status">
+              <strong>{draftMeta.tag ?? SAMPLE_DRAFT_TAG}</strong>
+              <p className="muted">
+                Cached fallback draft — edit any field and complete the human
+                safety checklist before posting.
+              </p>
+              <p className="transcript-text">
+                Sample transcript: {draftMeta.transcript}
+              </p>
+            </div>
+          )}
+
+          {draftMeta?.source === "voice" && (
+            <div className="transcript-box">
+              <span className="transcript-label">Hinglish transcript</span>
+              <p>{draftMeta.transcript}</p>
+            </div>
+          )}
+
+          {voiceNotice && (
+            <div className="alert alert-info" role="status">
+              {voiceNotice}
+            </div>
+          )}
+
+          {recorder.error && (
+            <div className="alert alert-error">
+              {recorder.error}{" "}
+              <button
+                type="button"
+                className="link-btn"
+                onClick={switchToManual}
+              >
+                Type manually instead
+              </button>
+            </div>
+          )}
+
+          {voiceState.stage !== "idle" &&
+            voiceState.stage !== "failed" &&
+            voiceState.stage !== "timed_out" && (
+              <div className="voice-progress-wrap">
+                <ol className="voice-progress" aria-label="Voice draft progress">
+                  {PROGRESS_STEPS.map((label, index) => {
+                    const status =
+                      voiceState.stage === "ready" || index < stageIndex
+                        ? "done"
+                        : index === stageIndex
+                          ? "active"
+                          : "pending";
+                    return (
+                      <li
+                        key={label}
+                        className={`progress-step ${status}`}
+                        aria-current={status === "active" ? "step" : undefined}
+                      >
+                        {label}
+                      </li>
+                    );
+                  })}
+                </ol>
+                {voiceActive && (
+                  <div className="voice-status">
+                    <span>
+                      {voiceState.stage === "uploading"
+                        ? "Uploading voice note…"
+                        : voiceState.stage === "transcribing"
+                          ? "Transcribing Hinglish voice note (hi-IN / en-IN)…"
+                          : "Drafting listing with Bedrock…"}
+                    </span>
+                    <span>
+                      {Math.floor(voiceState.elapsedMs / 1000)}s / 35s
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+
+          {showSampleFallback && (
+            <div className="sample-fallback">
+              {voiceActive && (
+                <p className="muted">
+                  Taking longer than 20s? Load the cached sample draft while
+                  live polling keeps running up to 35s.
+                </p>
+              )}
+              {voiceState.timedOut && (
+                <div className="alert alert-warn">
+                  Voice processing timed out after 35s. Use the sample note or
+                  type manually — nothing posts until you confirm the safety
+                  checklist.
+                </div>
+              )}
+              {voiceState.stage === "failed" && (
+                <div className="alert alert-error">
+                  {voiceState.error ?? "Voice processing failed."}
+                </div>
+              )}
+              <div className="voice-actions">
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={handleUseSampleNote}
+                >
+                  Use sample note
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={switchToManual}
+                >
+                  Type manually instead
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="voice-recorder">
+            {recorder.status === "recording" ? (
+              <div className="recorder-live">
+                <div className="recorder-status">
+                  <span className="rec-dot" aria-hidden="true" />
+                  <strong>Recording… {recorder.remainingSeconds}s left</strong>
+                </div>
+                <div className="voice-actions">
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    onClick={recorder.stop}
+                  >
+                    Stop &amp; draft
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={handleCancelRecording}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={switchToManual}
+                  >
+                    Type manually
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="voice-actions">
+                <button
+                  type="button"
+                  className="btn-primary"
+                  onClick={() => void handleStartRecording()}
+                  disabled={recorder.status === "requesting" || voiceActive}
+                >
+                  {recorder.status === "requesting"
+                    ? "Requesting microphone…"
+                    : voiceActive
+                      ? "Processing voice note…"
+                      : draftMeta
+                        ? "Record another 15s note"
+                        : "Record 15s voice note"}
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={switchToManual}
+                >
+                  Type manually
+                </button>
+              </div>
+            )}
+            {recorder.status !== "recording" && (
+              <p className="muted voice-hint">
+                Up to 15s in Hinglish. Chrome records webm, Safari records mp4.
+                Typed fallback is always one tap away.
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {draftMeta && draftMeta.lowConfidenceFields.length > 0 && (
+        <div className="alert alert-warn low-summary">
+          Low confidence — please check:{" "}
+          {draftMeta.lowConfidenceFields.map(fieldLabel).join(", ")}.
+        </div>
+      )}
+
       <form className="stack" onSubmit={handleSubmit}>
-        <label className="field">
-          <span>Food description</span>
+        <label
+          className={`field ${isLowConfidence("foodType") ? "low-confidence" : ""}`}
+        >
+          <span className="field-label">
+            Food description
+            {isLowConfidence("foodType") && (
+              <em className="low-badge">Low confidence</em>
+            )}
+          </span>
           <input
             type="text"
             value={foodType}
-            onChange={(e) => setFoodType(e.target.value)}
+            onChange={(e) => {
+              setFoodType(e.target.value);
+              clearLowConfidence("foodType");
+            }}
             required
           />
         </label>
 
         <div className="row-2">
-          <label className="field">
-            <span>Meals available</span>
+          <label
+            className={`field ${isLowConfidence("quantity") ? "low-confidence" : ""}`}
+          >
+            <span className="field-label">
+              Meals available
+              {isLowConfidence("quantity") && (
+                <em className="low-badge">Low confidence</em>
+              )}
+            </span>
             <input
               type="number"
               min={1}
               step={1}
               value={quantity}
-              onChange={(e) => setQuantity(e.target.value)}
+              onChange={(e) => {
+                setQuantity(e.target.value);
+                clearLowConfidence("quantity");
+              }}
               required
             />
           </label>
-          <label className="field">
-            <span>Prepared at</span>
+          <label
+            className={`field ${isLowConfidence("preparedAt") ? "low-confidence" : ""}`}
+          >
+            <span className="field-label">
+              Prepared at
+              {isLowConfidence("preparedAt") && (
+                <em className="low-badge">Low confidence</em>
+              )}
+            </span>
             <input
               type="datetime-local"
               value={preparedAt}
-              onChange={(e) => setPreparedAt(e.target.value)}
+              onChange={(e) => {
+                setPreparedAt(e.target.value);
+                clearLowConfidence("preparedAt");
+              }}
               required
             />
           </label>
         </div>
 
-        <label className="field">
-          <span>Pickup cutoff</span>
+        <label
+          className={`field ${isLowConfidence("pickupBy") ? "low-confidence" : ""}`}
+        >
+          <span className="field-label">
+            Pickup cutoff
+            {isLowConfidence("pickupBy") && (
+              <em className="low-badge">Low confidence</em>
+            )}
+          </span>
           <input
             type="datetime-local"
             value={pickupBy}
-            onChange={(e) => setPickupBy(e.target.value)}
+            onChange={(e) => {
+              setPickupBy(e.target.value);
+              clearLowConfidence("pickupBy");
+            }}
             required
           />
         </label>
 
-        <label className="field">
-          <span>Pickup address</span>
+        <label
+          className={`field ${isLowConfidence("address") ? "low-confidence" : ""}`}
+        >
+          <span className="field-label">
+            Pickup address
+            {isLowConfidence("address") && (
+              <em className="low-badge">Low confidence</em>
+            )}
+          </span>
           <input
             type="text"
             value={address}
-            onChange={(e) => setAddress(e.target.value)}
+            onChange={(e) => {
+              setAddress(e.target.value);
+              clearLowConfidence("address");
+            }}
             required
           />
         </label>
 
-        <label className="field">
-          <span>Gate / landmark note</span>
+        <label
+          className={`field ${isLowConfidence("gateNote") ? "low-confidence" : ""}`}
+        >
+          <span className="field-label">
+            Gate / landmark note
+            {isLowConfidence("gateNote") && (
+              <em className="low-badge">Low confidence</em>
+            )}
+          </span>
           <input
             type="text"
             value={gateNote}
-            onChange={(e) => setGateNote(e.target.value)}
+            onChange={(e) => {
+              setGateNote(e.target.value);
+              clearLowConfidence("gateNote");
+            }}
             placeholder="Gate number or contact name"
           />
         </label>

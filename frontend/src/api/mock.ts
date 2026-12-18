@@ -5,7 +5,9 @@ import {
   type LastThaliApi,
   type ListPickupsParams,
   type Listing,
+  type ListingDraft,
   type ListingStatus,
+  type MediaFormat,
   type Pickup,
   type PickupStatus,
   type ShelterClaimRequest,
@@ -14,14 +16,21 @@ import {
   type VolunteerClaimRequest,
   type VolunteerClaimResponse,
   type VolunteerPickup,
+  type VoiceJobResponse,
+  type VoiceReadyJob,
+  type VoiceStartRequest,
+  type VoiceStartResponse,
 } from "../types";
 
 const LISTINGS_KEY = "last-thali:mock-listings";
 const PICKUPS_KEY = "last-thali:mock-pickups";
 const EVENTS_KEY = "last-thali:mock-events";
+const VOICE_JOBS_KEY = "last-thali:mock-voice-jobs";
 const EARTH_RADIUS_KM = 6371;
 const FALLBACK_BRIEF_AUDIO_URL =
   "https://last-thali-audio.s3.ap-south-1.amazonaws.com/briefs/pickup-brief-fallback.mp3";
+const MEDIA_FORMATS = new Set<MediaFormat>(["webm", "mp4", "wav", "ogg"]);
+const MAX_VOICE_AUDIO_BYTES = 4 * 1024 * 1024;
 
 function buildTemplateBriefText(pickup: { quantity: number }, listing: Listing | null): string {
   const address = listing?.address?.trim() || "caterer pickup address";
@@ -40,6 +49,69 @@ interface MockEvent {
   actor: string;
   message: string;
   at: string;
+}
+
+interface MockVoiceJobRecord {
+  jobId: string;
+  catererId: string;
+  mediaFormat: MediaFormat;
+  polls: number;
+  createdAt: string;
+  ready?: VoiceReadyJob;
+}
+
+function readVoiceJobs(storage: StorageLike): MockVoiceJobRecord[] {
+  return readArray<MockVoiceJobRecord>(storage, VOICE_JOBS_KEY);
+}
+
+function writeVoiceJobs(storage: StorageLike, jobs: MockVoiceJobRecord[]): void {
+  writeArray(storage, VOICE_JOBS_KEY, jobs);
+}
+
+function decodedBase64Bytes(cleaned: string): number {
+  const padding = cleaned.endsWith("==") ? 2 : cleaned.endsWith("=") ? 1 : 0;
+  return (cleaned.length * 3) / 4 - padding;
+}
+
+function buildMockVoiceReady(jobId: string, at: string): VoiceReadyJob {
+  const nowMs = Date.parse(at);
+  const baseMs = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const draft: ListingDraft = {
+    foodType: "Veg wedding thalis (dal, paneer, roti, rice)",
+    quantity: 80,
+    preparedAt: new Date(baseMs - 25 * 60_000).toISOString(),
+    pickupBy: new Date(baseMs + 85 * 60_000).toISOString(),
+    address: "Royal Orchid Lawn, Gate 2, Rohini, Delhi",
+    gateNote: "Service Gate 2, ask for banquet supervisor",
+    lat: 28.7041,
+    lng: 77.1025,
+    veg: true,
+    sealed: true,
+  };
+  const confidence = {
+    foodType: 0.95,
+    quantity: 0.9,
+    preparedAt: 0.84,
+    pickupBy: 0.62,
+    address: 0.93,
+    gateNote: 0.51,
+    lat: 0.9,
+    lng: 0.9,
+    veg: 0.98,
+    sealed: 0.98,
+  };
+  return {
+    jobId,
+    status: "ready",
+    transcript:
+      "Haan ji, shaadi mein 80 sealed veg thali bachi hain. Rohini Royal Orchid Lawn, Gate 2 se pickup ho jayega.",
+    draft,
+    confidence,
+    lowConfidenceFields: Object.entries(confidence)
+      .filter(([, score]) => score < 0.7)
+      .map(([field]) => field),
+    source: "voice",
+  };
 }
 
 function haversineKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
@@ -376,6 +448,81 @@ export function createMockApi({
       };
 
       return { pickup: stripCode(pickup), brief };
+    },
+
+    async startVoiceJob(input: VoiceStartRequest): Promise<VoiceStartResponse> {
+      if (!MEDIA_FORMATS.has(input.mediaFormat)) {
+        throw new ApiError(
+          400,
+          "VALIDATION_ERROR",
+          "mediaFormat must be one of: webm, mp4, wav, ogg."
+        );
+      }
+      if (typeof input.audioBase64 !== "string") {
+        throw new ApiError(400, "VALIDATION_ERROR", "audioBase64 is required.");
+      }
+      const cleaned = input.audioBase64.replace(/\s+/g, "");
+      if (
+        cleaned.length === 0 ||
+        cleaned.length % 4 !== 0 ||
+        !/^[A-Za-z0-9+/]+={0,2}$/.test(cleaned)
+      ) {
+        throw new ApiError(
+          400,
+          "VALIDATION_ERROR",
+          "audioBase64 must be valid base64."
+        );
+      }
+      const bytes = decodedBase64Bytes(cleaned);
+      if (bytes <= 0) {
+        throw new ApiError(400, "VALIDATION_ERROR", "audioBase64 is required.");
+      }
+      if (bytes > MAX_VOICE_AUDIO_BYTES) {
+        throw new ApiError(
+          400,
+          "VALIDATION_ERROR",
+          "audioBase64 exceeds the 4 MB decoded limit."
+        );
+      }
+      if (!input.catererId?.trim()) {
+        throw new ApiError(400, "VALIDATION_ERROR", "catererId is required.");
+      }
+
+      const jobId = newId();
+      const record: MockVoiceJobRecord = {
+        jobId,
+        catererId: input.catererId.trim(),
+        mediaFormat: input.mediaFormat,
+        polls: 0,
+        createdAt: now(),
+      };
+      writeVoiceJobs(storage, [record, ...readVoiceJobs(storage)]);
+      return { jobId, status: "processing" };
+    },
+
+    async getVoiceJob(jobId: string): Promise<VoiceJobResponse> {
+      const jobs = readVoiceJobs(storage);
+      const index = jobs.findIndex((job) => job.jobId === jobId);
+      if (index === -1) {
+        throw new ApiError(404, "NOT_FOUND", "Voice job not found.");
+      }
+
+      const job = jobs[index];
+      if (job.ready) return job.ready;
+
+      job.polls += 1;
+      if (job.polls === 1) {
+        writeVoiceJobs(storage, jobs);
+        return { jobId, status: "processing", stage: "transcribing" };
+      }
+      if (job.polls === 2) {
+        writeVoiceJobs(storage, jobs);
+        return { jobId, status: "processing", stage: "drafting" };
+      }
+
+      job.ready = buildMockVoiceReady(jobId, now());
+      writeVoiceJobs(storage, jobs);
+      return job.ready;
     },
   };
 }

@@ -9,6 +9,8 @@ export const PICKUP_STATUSES = new Set([
   "Expired",
 ]);
 const LISTING_SOURCES = new Set(["voice", "sample", "manual"]);
+export const MEDIA_FORMATS = new Set(["webm", "mp4", "wav", "ogg"]);
+export const MAX_VOICE_AUDIO_BYTES = 4 * 1024 * 1024;
 
 function isNonEmptyString(value) {
   return typeof value === "string" && value.trim().length > 0;
@@ -138,6 +140,51 @@ export function validateVolunteerClaim(body) {
       volunteerId: body.volunteerId.trim(),
       volunteerName: body.volunteerName.trim(),
       eta: new Date(etaMs).toISOString(),
+    },
+  };
+}
+
+export function validateVoiceStart(body) {
+  if (!body || typeof body !== "object") {
+    return { error: "Request body must be a JSON object." };
+  }
+
+  if (!MEDIA_FORMATS.has(body.mediaFormat)) {
+    return {
+      error: "mediaFormat must be one of: webm, mp4, wav, ogg.",
+    };
+  }
+
+  if (!isNonEmptyString(body.audioBase64)) {
+    return { error: "audioBase64 is required." };
+  }
+
+  const cleaned = body.audioBase64.replace(/\s+/g, "");
+  if (
+    cleaned.length === 0 ||
+    cleaned.length % 4 !== 0 ||
+    !/^[A-Za-z0-9+/]+={0,2}$/.test(cleaned)
+  ) {
+    return { error: "audioBase64 must be valid base64." };
+  }
+
+  const audioBuffer = Buffer.from(cleaned, "base64");
+  if (audioBuffer.length === 0) {
+    return { error: "audioBase64 is required." };
+  }
+  if (audioBuffer.length > MAX_VOICE_AUDIO_BYTES) {
+    return { error: "audioBase64 exceeds the 4 MB decoded limit." };
+  }
+
+  if (!isNonEmptyString(body.catererId)) {
+    return { error: "catererId is required." };
+  }
+
+  return {
+    value: {
+      audioBuffer,
+      mediaFormat: body.mediaFormat,
+      catererId: body.catererId.trim(),
     },
   };
 }

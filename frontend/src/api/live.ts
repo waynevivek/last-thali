@@ -11,6 +11,9 @@ import {
   type ShelterClaimResponse,
   type VolunteerClaimRequest,
   type VolunteerClaimResponse,
+  type VoiceJobResponse,
+  type VoiceStartRequest,
+  type VoiceStartResponse,
 } from "../types";
 
 async function parseError(res: Response): Promise<ApiError> {
@@ -106,6 +109,24 @@ export function createLiveApi(baseUrl: string): LastThaliApi {
       );
       if (!res.ok) throw await parseError(res);
       return (await res.json()) as VolunteerClaimResponse;
+    },
+
+    async startVoiceJob(input: VoiceStartRequest): Promise<VoiceStartResponse> {
+      const res = await fetch(`${normalizedBase}/voice/start`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(input),
+      });
+      if (!res.ok) throw await parseError(res);
+      return (await res.json()) as VoiceStartResponse;
+    },
+
+    async getVoiceJob(jobId: string): Promise<VoiceJobResponse> {
+      const res = await fetch(
+        `${normalizedBase}/voice/${encodeURIComponent(jobId)}`
+      );
+      if (!res.ok) throw await parseError(res);
+      return (await res.json()) as VoiceJobResponse;
     },
   };
 }
