@@ -141,6 +141,18 @@ Resources:
             ApiId: !Ref HttpApi
             Path: /listings
             Method: GET
+        ClaimListingStock:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /listings/{id}/claims
+            Method: POST
+        ListPickups:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /pickups
+            Method: GET
 
 Outputs:
   ApiBaseUrl:

@@ -52,19 +52,84 @@ export interface Listing {
   createdAt: string;
 }
 
+export type PickupStatus =
+  | "ShelterClaimed"
+  | "Assigned"
+  | "EnRoute"
+  | "PickedUp"
+  | "Delivered"
+  | "Reopened"
+  | "Expired";
+
+export interface ShelterClaimRequest {
+  shelterId: string;
+  shelterName: string;
+  quantity: number;
+}
+
+export interface BasePickup {
+  id: string;
+  listingId: string;
+  shelterId: string;
+  shelterName: string;
+  quantity: number;
+  volunteerId?: string | null;
+  volunteerName?: string | null;
+  eta?: string | null;
+  status: PickupStatus;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ShelterPickup extends BasePickup {
+  code: string;
+}
+
+/** Volunteer-facing pickup shape: never carries the 4-digit delivery code. */
+export type VolunteerPickup = Omit<BasePickup, "code">;
+
+export type Pickup = ShelterPickup | VolunteerPickup;
+
+export interface ListPickupsParams {
+  listingId?: string;
+  shelterId?: string;
+  volunteerId?: string;
+  status?: PickupStatus;
+}
+
+export interface ShelterClaimResponse {
+  pickup: ShelterPickup;
+  listing: {
+    id: string;
+    remaining: number;
+    status: ListingStatus;
+  };
+}
+
 export interface ApiErrorBody {
   error: string;
-  message: string;
+  message?: string;
+  remaining?: number;
+  requested?: number;
+  status?: string;
 }
 
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
+  readonly details: Record<string, unknown>;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    details: Record<string, unknown> = {}
+  ) {
     super(message);
     this.status = status;
     this.code = code;
+    this.details = details;
   }
 }
 
@@ -76,4 +141,9 @@ export interface LastThaliApi {
     lat?: number;
     lng?: number;
   }): Promise<Listing[]>;
+  claimListingStock(
+    listingId: string,
+    input: ShelterClaimRequest
+  ): Promise<ShelterClaimResponse>;
+  listPickups(params?: ListPickupsParams): Promise<Pickup[]>;
 }

@@ -3,17 +3,23 @@ import {
   type ApiErrorBody,
   type CreateListingRequest,
   type LastThaliApi,
+  type ListPickupsParams,
   type Listing,
   type ListingStatus,
+  type Pickup,
+  type ShelterClaimRequest,
+  type ShelterClaimResponse,
 } from "../types";
 
 async function parseError(res: Response): Promise<ApiError> {
   try {
     const body = (await res.json()) as Partial<ApiErrorBody>;
+    const code = body.error ?? "HTTP_ERROR";
     return new ApiError(
       res.status,
-      body.error ?? "HTTP_ERROR",
-      body.message ?? `Request failed (${res.status}).`
+      code,
+      body.message ?? code ?? `Request failed (${res.status}).`,
+      body as Record<string, unknown>
     );
   } catch {
     return new ApiError(res.status, "HTTP_ERROR", `Request failed (${res.status}).`);
@@ -53,6 +59,35 @@ export function createLiveApi(baseUrl: string): LastThaliApi {
       if (!res.ok) throw await parseError(res);
       const data = (await res.json()) as { listings: Listing[] };
       return data.listings;
+    },
+
+    async claimListingStock(
+      listingId: string,
+      input: ShelterClaimRequest
+    ): Promise<ShelterClaimResponse> {
+      const res = await fetch(
+        `${normalizedBase}/listings/${encodeURIComponent(listingId)}/claims`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(input),
+        }
+      );
+      if (!res.ok) throw await parseError(res);
+      return (await res.json()) as ShelterClaimResponse;
+    },
+
+    async listPickups(params: ListPickupsParams = {}): Promise<Pickup[]> {
+      const query = new URLSearchParams();
+      if (params.listingId) query.set("listingId", params.listingId);
+      if (params.shelterId) query.set("shelterId", params.shelterId);
+      if (params.volunteerId) query.set("volunteerId", params.volunteerId);
+      if (params.status) query.set("status", params.status);
+      const suffix = query.toString() ? `?${query.toString()}` : "";
+      const res = await fetch(`${normalizedBase}/pickups${suffix}`);
+      if (!res.ok) throw await parseError(res);
+      const data = (await res.json()) as { pickups: Pickup[] };
+      return data.pickups;
     },
   };
 }

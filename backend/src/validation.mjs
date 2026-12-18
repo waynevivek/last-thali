@@ -1,4 +1,13 @@
 export const LISTING_STATUSES = new Set(["open", "claimed", "expired"]);
+export const PICKUP_STATUSES = new Set([
+  "ShelterClaimed",
+  "Assigned",
+  "EnRoute",
+  "PickedUp",
+  "Delivered",
+  "Reopened",
+  "Expired",
+]);
 const LISTING_SOURCES = new Set(["voice", "sample", "manual"]);
 
 function isNonEmptyString(value) {
@@ -82,6 +91,30 @@ export function validateCreateListing(body, nowIso) {
   }
 
   return { value };
+}
+
+export function validateShelterClaim(body) {
+  if (!body || typeof body !== "object") {
+    return { error: "Request body must be a JSON object." };
+  }
+
+  for (const field of ["shelterId", "shelterName"]) {
+    if (!isNonEmptyString(body[field])) {
+      return { error: `${field} is required.` };
+    }
+  }
+
+  if (!Number.isInteger(body.quantity) || body.quantity < 1) {
+    return { error: "quantity must be an integer >= 1." };
+  }
+
+  return {
+    value: {
+      shelterId: body.shelterId.trim(),
+      shelterName: body.shelterName.trim(),
+      quantity: body.quantity,
+    },
+  };
 }
 
 export function parseCoordParam(raw) {

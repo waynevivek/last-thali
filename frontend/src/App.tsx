@@ -122,11 +122,13 @@ export function App() {
         )}
         {profile.role === "shelter" && (
           <ShelterFeed
+            api={api}
             profile={profile}
             listings={listings}
             loading={loading}
             error={error}
             onRefresh={() => void refreshFeed()}
+            onClaimed={() => void refreshFeed()}
           />
         )}
         {profile.role === "volunteer" && (

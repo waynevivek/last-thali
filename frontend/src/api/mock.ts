@@ -3,12 +3,29 @@ import {
   ApiError,
   type CreateListingRequest,
   type LastThaliApi,
+  type ListPickupsParams,
   type Listing,
   type ListingStatus,
+  type Pickup,
+  type PickupStatus,
+  type ShelterClaimRequest,
+  type ShelterClaimResponse,
+  type ShelterPickup,
 } from "../types";
 
 const LISTINGS_KEY = "last-thali:mock-listings";
+const PICKUPS_KEY = "last-thali:mock-pickups";
+const EVENTS_KEY = "last-thali:mock-events";
 const EARTH_RADIUS_KM = 6371;
+
+interface MockEvent {
+  pickupId: string;
+  sk: string;
+  type: string;
+  actor: string;
+  message: string;
+  at: string;
+}
 
 function haversineKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
   const toRad = (deg: number) => (deg * Math.PI) / 180;
@@ -20,33 +37,64 @@ function haversineKm(lat1: number, lng1: number, lat2: number, lng2: number): nu
   return Math.round(EARTH_RADIUS_KM * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)) * 10) / 10;
 }
 
-function readListings(storage: StorageLike): Listing[] {
+function readArray<T>(storage: StorageLike, key: string): T[] {
   try {
-    const raw = storage.getItem(LISTINGS_KEY);
+    const raw = storage.getItem(key);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    return Array.isArray(parsed) ? (parsed as T[]) : [];
   } catch {
     return [];
   }
 }
 
-function writeListings(storage: StorageLike, listings: Listing[]): void {
+function writeArray<T>(storage: StorageLike, key: string, items: T[]): void {
   try {
-    storage.setItem(LISTINGS_KEY, JSON.stringify(listings));
+    storage.setItem(key, JSON.stringify(items));
   } catch {
     // Ignore storage quota / privacy errors in mock mode.
   }
+}
+
+function readListings(storage: StorageLike): Listing[] {
+  return readArray<Listing>(storage, LISTINGS_KEY);
+}
+
+function writeListings(storage: StorageLike, listings: Listing[]): void {
+  writeArray(storage, LISTINGS_KEY, listings);
+}
+
+function readPickups(storage: StorageLike): ShelterPickup[] {
+  return readArray<ShelterPickup>(storage, PICKUPS_KEY);
+}
+
+function writePickups(storage: StorageLike, pickups: ShelterPickup[]): void {
+  writeArray(storage, PICKUPS_KEY, pickups);
+}
+
+function readEvents(storage: StorageLike): MockEvent[] {
+  return readArray<MockEvent>(storage, EVENTS_KEY);
+}
+
+function writeEvents(storage: StorageLike, events: MockEvent[]): void {
+  writeArray(storage, EVENTS_KEY, events);
+}
+
+function stripCode(pickup: ShelterPickup): Pickup {
+  const { code: _code, ...rest } = pickup;
+  return rest;
 }
 
 export function createMockApi({
   storage = window.localStorage,
   now = () => new Date().toISOString(),
   newId = () => crypto.randomUUID(),
+  newCode = () => String(Math.floor(Math.random() * 10000)).padStart(4, "0"),
 }: {
   storage?: StorageLike;
   now?: () => string;
   newId?: () => string;
+  newCode?: () => string;
 } = {}): LastThaliApi {
   return {
     mode: "mock",
@@ -122,6 +170,116 @@ export function createMockApi({
         return hasCoords ? (a.distanceKm ?? 0) - (b.distanceKm ?? 0) : 0;
       });
       return items;
+    },
+
+    async claimListingStock(
+      listingId: string,
+      input: ShelterClaimRequest
+    ): Promise<ShelterClaimResponse> {
+      const at = now();
+      const shelterId = input.shelterId?.trim() ?? "";
+      const shelterName = input.shelterName?.trim() ?? "";
+
+      if (!shelterId || !shelterName) {
+        throw new ApiError(400, "VALIDATION_ERROR", "shelterId and shelterName are required.");
+      }
+      if (!Number.isInteger(input.quantity) || input.quantity < 1) {
+        throw new ApiError(400, "VALIDATION_ERROR", "Quantity must be a whole number >= 1.");
+      }
+
+      const listings = readListings(storage);
+      const listing = listings.find((item) => item.id === listingId);
+      if (!listing) {
+        throw new ApiError(404, "NOT_FOUND", "Listing not found.");
+      }
+
+      const expired =
+        listing.status !== "open" || Date.parse(listing.pickupBy) <= Date.parse(at);
+      if (expired) {
+        throw new ApiError(
+          409,
+          "LISTING_EXPIRED",
+          "This listing is closed or past its pickup cutoff.",
+          {
+            remaining: listing.remaining,
+            requested: input.quantity,
+            status: listing.status,
+          }
+        );
+      }
+
+      if (listing.remaining < input.quantity) {
+        throw new ApiError(
+          409,
+          "INSUFFICIENT_STOCK",
+          `Only ${listing.remaining} meals left; you requested ${input.quantity}.`,
+          {
+            remaining: listing.remaining,
+            requested: input.quantity,
+            status: listing.status,
+          }
+        );
+      }
+
+      // Same conditional semantics as DynamoDB: check, then mutate only on success.
+      listing.remaining -= input.quantity;
+      if (listing.remaining === 0) {
+        listing.status = "claimed";
+      }
+      writeListings(storage, listings);
+
+      const pickup: ShelterPickup = {
+        id: newId(),
+        listingId: listing.id,
+        shelterId,
+        shelterName,
+        quantity: input.quantity,
+        volunteerId: null,
+        volunteerName: null,
+        eta: null,
+        status: "ShelterClaimed",
+        version: 1,
+        code: newCode(),
+        createdAt: at,
+        updatedAt: at,
+      };
+      writePickups(storage, [pickup, ...readPickups(storage)]);
+
+      const event: MockEvent = {
+        pickupId: pickup.id,
+        sk: `${at}#${newId()}`,
+        type: "SHELTER_CLAIMED",
+        actor: shelterId,
+        message: `${shelterName} reserved ${input.quantity} meals (${listing.foodType}).`,
+        at,
+      };
+      writeEvents(storage, [...readEvents(storage), event]);
+
+      return {
+        pickup,
+        listing: {
+          id: listing.id,
+          remaining: listing.remaining,
+          status: listing.status,
+        },
+      };
+    },
+
+    async listPickups(params: ListPickupsParams = {}): Promise<Pickup[]> {
+      const scopedShelterId = params.shelterId?.trim() || null;
+      const filtered = readPickups(storage)
+        .filter((p) => !params.listingId || p.listingId === params.listingId)
+        .filter((p) => !params.shelterId || p.shelterId === params.shelterId)
+        .filter((p) => !params.volunteerId || p.volunteerId === params.volunteerId)
+        .filter((p) => !params.status || p.status === (params.status as PickupStatus));
+
+      return filtered
+        .map((pickup) =>
+          scopedShelterId && pickup.shelterId === scopedShelterId
+            ? { ...pickup }
+            : stripCode(pickup)
+        )
+        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
     },
   };
 }

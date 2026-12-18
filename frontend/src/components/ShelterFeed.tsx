@@ -1,4 +1,11 @@
-import type { DemoProfile, Listing } from "../types";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import {
+  ApiError,
+  type DemoProfile,
+  type LastThaliApi,
+  type Listing,
+  type ShelterPickup,
+} from "../types";
 
 function formatCutoff(iso: string): string {
   const diffMin = Math.round((Date.parse(iso) - Date.now()) / 60_000);
@@ -13,23 +20,179 @@ function formatCutoff(iso: string): string {
   return `In ${hrs}h ${mins}m · ${time}`;
 }
 
+interface ClaimFeedback {
+  listingId: string;
+  code: string;
+  message: string;
+  remaining?: number;
+  requested?: number;
+  status?: string;
+}
+
 interface ShelterFeedProps {
+  api: LastThaliApi;
   profile: DemoProfile;
   listings: Listing[];
   loading: boolean;
   error: string | null;
   onRefresh: () => void;
+  onClaimed: () => void;
 }
 
 export function ShelterFeed({
+  api,
   profile,
   listings,
   loading,
   error,
   onRefresh,
+  onClaimed,
 }: ShelterFeedProps) {
+  const [quantities, setQuantities] = useState<Record<string, string>>({});
+  const [claimingId, setClaimingId] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<ClaimFeedback | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [myPickups, setMyPickups] = useState<ShelterPickup[]>([]);
+  const [pickupError, setPickupError] = useState<string | null>(null);
+
+  const loadPickups = useCallback(async () => {
+    try {
+      const items = await api.listPickups({ shelterId: profile.id });
+      setMyPickups(items.filter((p): p is ShelterPickup => "code" in p));
+      setPickupError(null);
+    } catch (err) {
+      setPickupError(
+        err instanceof Error ? err.message : "Could not load your reservations."
+      );
+    }
+  }, [api, profile.id]);
+
+  useEffect(() => {
+    void loadPickups();
+  }, [loadPickups]);
+
+  function handleRefresh() {
+    onRefresh();
+    void loadPickups();
+  }
+
+  async function handleClaim(e: FormEvent, listing: Listing) {
+    e.preventDefault();
+    if (claimingId) return;
+
+    setFeedback(null);
+    setNotice(null);
+
+    const parsedQty = Number.parseInt(quantities[listing.id] ?? "", 10);
+    if (!Number.isInteger(parsedQty) || parsedQty < 1) {
+      setFeedback({
+        listingId: listing.id,
+        code: "VALIDATION_ERROR",
+        message: "Enter how many meals you want to reserve (whole number >= 1).",
+      });
+      return;
+    }
+
+    setClaimingId(listing.id);
+    try {
+      const result = await api.claimListingStock(listing.id, {
+        shelterId: profile.id,
+        shelterName: profile.name,
+        quantity: parsedQty,
+      });
+      setMyPickups((prev) => [
+        result.pickup,
+        ...prev.filter((p) => p.id !== result.pickup.id),
+      ]);
+      setQuantities((prev) => ({ ...prev, [listing.id]: "" }));
+      setNotice(
+        `Reserved ${result.pickup.quantity} meals. Delivery code ${result.pickup.code}. ` +
+          `${result.listing.remaining} meal${result.listing.remaining === 1 ? "" : "s"} left on this listing.`
+      );
+      onClaimed();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        const details = err.details as {
+          remaining?: number;
+          requested?: number;
+          status?: string;
+        };
+        const message =
+          err.code === "INSUFFICIENT_STOCK"
+            ? `Not enough meals — only ${details.remaining ?? 0} left, you asked for ${
+                details.requested ?? parsedQty
+              }.`
+            : err.code === "LISTING_EXPIRED"
+              ? "This listing just closed or passed its pickup cutoff."
+              : err.message;
+        setFeedback({
+          listingId: listing.id,
+          code: err.code,
+          message,
+          remaining: details.remaining,
+          requested: details.requested,
+          status: details.status,
+        });
+        onClaimed();
+      } else if (err instanceof ApiError && err.status === 404) {
+        setFeedback({
+          listingId: listing.id,
+          code: "NOT_FOUND",
+          message: "This listing no longer exists.",
+        });
+        onClaimed();
+      } else {
+        setFeedback({
+          listingId: listing.id,
+          code: "CLAIM_FAILED",
+          message:
+            err instanceof Error
+              ? err.message
+              : "Could not reserve meals. Please try again.",
+        });
+      }
+    } finally {
+      setClaimingId(null);
+    }
+  }
+
   return (
     <section className="stack">
+      <div className="card stack">
+        <div className="section-head">
+          <div>
+            <h2>My reservations</h2>
+            <p className="muted">
+              Restored from <code>GET /pickups</code> for {profile.name}.
+            </p>
+          </div>
+          <button type="button" className="btn-secondary" onClick={handleRefresh}>
+            Refresh
+          </button>
+        </div>
+
+        {pickupError && <div className="alert alert-error">{pickupError}</div>}
+        {!pickupError && myPickups.length === 0 && (
+          <div className="empty">
+            No reservations yet. Claim a quantity from an open listing below.
+          </div>
+        )}
+        {myPickups.map((pickup) => (
+          <article key={pickup.id} className="reservation">
+            <div>
+              <strong>{pickup.quantity} meals reserved</strong>
+              <p className="muted">
+                {pickup.status} · pickup {pickup.id.slice(0, 8)}
+              </p>
+            </div>
+            <div className="code-box">
+              <span>Delivery code</span>
+              <strong>{pickup.code}</strong>
+            </div>
+          </article>
+        ))}
+      </div>
+
       <div className="card">
         <div className="section-head">
           <div>
@@ -38,11 +201,9 @@ export function ShelterFeed({
               Sorted by soonest cutoff, then distance from {profile.name}.
             </p>
           </div>
-          <button type="button" className="btn-secondary" onClick={onRefresh}>
-            Refresh
-          </button>
         </div>
 
+        {notice && <div className="alert alert-ok">{notice}</div>}
         {error && <div className="alert alert-error">{error}</div>}
         {loading && <p className="muted">Loading open listings…</p>}
         {!loading && !error && listings.length === 0 && (
@@ -52,35 +213,76 @@ export function ShelterFeed({
         )}
       </div>
 
-      {listings.map((item) => (
-        <article key={item.id} className="card listing-card">
-          <div className="listing-top">
-            <div>
-              <h3>{item.foodType}</h3>
-              <p className="muted">{item.catererName}</p>
-            </div>
-            <div className="meal-count">
-              <strong>{item.remaining}</strong>
-              <span>meals left</span>
-            </div>
-          </div>
+      {listings.map((item) => {
+        const conflict = feedback?.listingId === item.id ? feedback : null;
+        const isClaiming = claimingId === item.id;
+        const qty = quantities[item.id] ?? "";
 
-          <div className="badges">
-            <span className="pill pill-safe">Sealed</span>
-            <span className="pill pill-safe">Veg</span>
-            <span className="pill pill-cutoff">{formatCutoff(item.pickupBy)}</span>
-            {typeof item.distanceKm === "number" && (
-              <span className="pill pill-muted">{item.distanceKm.toFixed(1)} km</span>
+        return (
+          <article key={item.id} className="card listing-card">
+            <div className="listing-top">
+              <div>
+                <h3>{item.foodType}</h3>
+                <p className="muted">{item.catererName}</p>
+              </div>
+              <div className="meal-count">
+                <strong>{item.remaining}</strong>
+                <span>meals left</span>
+              </div>
+            </div>
+
+            <div className="badges">
+              <span className="pill pill-safe">Sealed</span>
+              <span className="pill pill-safe">Veg</span>
+              <span className="pill pill-cutoff">{formatCutoff(item.pickupBy)}</span>
+              {typeof item.distanceKm === "number" && (
+                <span className="pill pill-muted">{item.distanceKm.toFixed(1)} km</span>
+              )}
+            </div>
+
+            <p className="address">{item.address}</p>
+            {item.gateNote && <p className="muted">Note: {item.gateNote}</p>}
+
+            <form className="claim-row" onSubmit={(e) => void handleClaim(e, item)}>
+              <label className="field">
+                <span>Meals to reserve</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={item.remaining}
+                  step={1}
+                  inputMode="numeric"
+                  placeholder={`Max ${item.remaining}`}
+                  value={qty}
+                  onChange={(e) =>
+                    setQuantities((prev) => ({ ...prev, [item.id]: e.target.value }))
+                  }
+                  disabled={isClaiming || item.remaining <= 0}
+                />
+              </label>
+              <button
+                type="submit"
+                className="btn-primary"
+                disabled={isClaiming || item.remaining <= 0}
+              >
+                {isClaiming ? "Reserving…" : "Reserve meals"}
+              </button>
+            </form>
+
+            {conflict && (
+              <div className="alert alert-error" role="alert">
+                <strong>{conflict.code}</strong> — {conflict.message}
+                {typeof conflict.remaining === "number" && (
+                  <span className="conflict-meta">
+                    Remaining: {conflict.remaining} · Requested: {conflict.requested}
+                    {conflict.status ? ` · Listing: ${conflict.status}` : ""}
+                  </span>
+                )}
+              </div>
             )}
-          </div>
-
-          <p className="address">{item.address}</p>
-          {item.gateNote && <p className="muted">Note: {item.gateNote}</p>}
-          <p className="footnote">
-            Atomic shelter claims and 4-digit delivery codes arrive in Ticket #3.
-          </p>
-        </article>
-      ))}
+          </article>
+        );
+      })}
     </section>
   );
 }
