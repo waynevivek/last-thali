@@ -113,6 +113,39 @@ export interface VolunteerClaimRequest {
   eta: string;
 }
 
+export interface DropPickupRequest {
+  volunteerId: string;
+  reason?: string;
+}
+
+export type PickupEventType =
+  | "SHELTER_CLAIMED"
+  | "VOLUNTEER_CLAIMED"
+  | "EN_ROUTE"
+  | "PICKED_UP"
+  | "DELIVERED"
+  | "DROPPED"
+  | "REOPENED_TIMEOUT"
+  | "EXPIRED";
+
+export interface PickupEvent {
+  pickupId: string;
+  sk: string;
+  type: PickupEventType;
+  actor: string;
+  message: string;
+  at: string;
+}
+
+export interface DropPickupResponse {
+  pickup: VolunteerPickup;
+}
+
+export interface PickupDetailResponse {
+  pickup: Pickup;
+  events: PickupEvent[];
+}
+
 export interface PickupBrief {
   text: string;
   audioUrl: string;
@@ -240,6 +273,14 @@ export interface LastThaliApi {
     pickupId: string,
     input: VolunteerClaimRequest
   ): Promise<VolunteerClaimResponse>;
+  dropPickup(
+    pickupId: string,
+    input: DropPickupRequest
+  ): Promise<DropPickupResponse>;
+  getPickup(
+    pickupId: string,
+    params?: { shelterId?: string }
+  ): Promise<PickupDetailResponse>;
   startVoiceJob(input: VoiceStartRequest): Promise<VoiceStartResponse>;
   getVoiceJob(jobId: string): Promise<VoiceJobResponse>;
 }

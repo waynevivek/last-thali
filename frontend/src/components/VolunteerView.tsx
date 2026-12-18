@@ -8,6 +8,7 @@ import {
   type PickupStatus,
   type VolunteerPickup,
 } from "../types";
+import { PickupTimeline } from "./PickupTimeline";
 
 const ACTIVE_STATUSES: PickupStatus[] = ["Assigned", "EnRoute", "PickedUp"];
 const CLAIMABLE_STATUSES: PickupStatus[] = ["ShelterClaimed", "Reopened"];
@@ -59,6 +60,7 @@ export function VolunteerView({
   const [notice, setNotice] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [claimingId, setClaimingId] = useState<string | null>(null);
+  const [droppingId, setDroppingId] = useState<string | null>(null);
   const [conflict, setConflict] = useState<ConflictState | null>(null);
 
   const loadPickups = useCallback(async () => {
@@ -156,6 +158,29 @@ export function VolunteerView({
     }
   }
 
+  async function handleDrop() {
+    if (!myPickup || droppingId) return;
+    setConflict(null);
+    setNotice(null);
+    setFormError(null);
+    setDroppingId(myPickup.id);
+    try {
+      await api.dropPickup(myPickup.id, { volunteerId: profile.id });
+      setMyPickup(null);
+      setBrief(null);
+      setNotice(
+        "Pickup dropped and reopened. The next volunteer will be nudged."
+      );
+      await loadPickups();
+    } catch (err) {
+      setFormError(
+        err instanceof Error ? err.message : "Could not drop pickup."
+      );
+    } finally {
+      setDroppingId(null);
+    }
+  }
+
   return (
     <section className="stack">
       <div className="card stack">
@@ -217,6 +242,24 @@ export function VolunteerView({
               )}
             </div>
           )}
+
+          {(myPickup.status === "Assigned" ||
+            myPickup.status === "EnRoute") && (
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={droppingId !== null}
+              onClick={() => void handleDrop()}
+            >
+              {droppingId === myPickup.id ? "Dropping…" : "Drop pickup"}
+            </button>
+          )}
+
+          <PickupTimeline
+            api={api}
+            pickupId={myPickup.id}
+            refreshKey={myPickup.version}
+          />
         </article>
       )}
 

@@ -44,6 +44,12 @@ function makeApi(): LastThaliApi {
     claimPickup: async () => {
       throw new Error("not used in this test");
     },
+    dropPickup: async () => {
+      throw new Error("not used in this test");
+    },
+    getPickup: async () => {
+      throw new Error("not used in this test");
+    },
     startVoiceJob: vi.fn(async () => ({
       jobId: "job-1",
       status: "processing" as const,

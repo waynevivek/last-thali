@@ -6,6 +6,7 @@ import {
   type Listing,
   type ShelterPickup,
 } from "../types";
+import { PickupTimeline } from "./PickupTimeline";
 
 function formatCutoff(iso: string): string {
   const diffMin = Math.round((Date.parse(iso) - Date.now()) / 60_000);
@@ -178,17 +179,25 @@ export function ShelterFeed({
           </div>
         )}
         {myPickups.map((pickup) => (
-          <article key={pickup.id} className="reservation">
-            <div>
-              <strong>{pickup.quantity} meals reserved</strong>
-              <p className="muted">
-                {pickup.status} · pickup {pickup.id.slice(0, 8)}
-              </p>
+          <article key={pickup.id} className="reservation-detail">
+            <div className="reservation">
+              <div>
+                <strong>{pickup.quantity} meals reserved</strong>
+                <p className="muted">
+                  {pickup.status} · pickup {pickup.id.slice(0, 8)}
+                </p>
+              </div>
+              <div className="code-box">
+                <span>Delivery code</span>
+                <strong>{pickup.code}</strong>
+              </div>
             </div>
-            <div className="code-box">
-              <span>Delivery code</span>
-              <strong>{pickup.code}</strong>
-            </div>
+            <PickupTimeline
+              api={api}
+              pickupId={pickup.id}
+              shelterId={profile.id}
+              refreshKey={`${pickup.status}:${pickup.version}`}
+            />
           </article>
         ))}
       </div>

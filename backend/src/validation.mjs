@@ -144,6 +144,23 @@ export function validateVolunteerClaim(body) {
   };
 }
 
+export function validateDropPickup(body) {
+  if (!body || typeof body !== "object") {
+    return { error: "Request body must be a JSON object." };
+  }
+
+  if (!isNonEmptyString(body.volunteerId)) {
+    return { error: "volunteerId is required." };
+  }
+
+  const value = { volunteerId: body.volunteerId.trim() };
+  if (isNonEmptyString(body.reason)) {
+    value.reason = body.reason.trim();
+  }
+
+  return { value };
+}
+
 export function validateVoiceStart(body) {
   if (!body || typeof body !== "object") {
     return { error: "Request body must be a JSON object." };

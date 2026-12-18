@@ -2,11 +2,14 @@ import {
   ApiError,
   type ApiErrorBody,
   type CreateListingRequest,
+  type DropPickupRequest,
+  type DropPickupResponse,
   type LastThaliApi,
   type ListPickupsParams,
   type Listing,
   type ListingStatus,
   type Pickup,
+  type PickupDetailResponse,
   type ShelterClaimRequest,
   type ShelterClaimResponse,
   type VolunteerClaimRequest,
@@ -109,6 +112,36 @@ export function createLiveApi(baseUrl: string): LastThaliApi {
       );
       if (!res.ok) throw await parseError(res);
       return (await res.json()) as VolunteerClaimResponse;
+    },
+
+    async dropPickup(
+      pickupId: string,
+      input: DropPickupRequest
+    ): Promise<DropPickupResponse> {
+      const res = await fetch(
+        `${normalizedBase}/pickups/${encodeURIComponent(pickupId)}/drop`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(input),
+        }
+      );
+      if (!res.ok) throw await parseError(res);
+      return (await res.json()) as DropPickupResponse;
+    },
+
+    async getPickup(
+      pickupId: string,
+      params: { shelterId?: string } = {}
+    ): Promise<PickupDetailResponse> {
+      const query = new URLSearchParams();
+      if (params.shelterId) query.set("shelterId", params.shelterId);
+      const suffix = query.toString() ? `?${query.toString()}` : "";
+      const res = await fetch(
+        `${normalizedBase}/pickups/${encodeURIComponent(pickupId)}${suffix}`
+      );
+      if (!res.ok) throw await parseError(res);
+      return (await res.json()) as PickupDetailResponse;
     },
 
     async startVoiceJob(input: VoiceStartRequest): Promise<VoiceStartResponse> {

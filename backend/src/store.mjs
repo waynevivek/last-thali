@@ -7,6 +7,10 @@ import {
   ScanCommand,
   UpdateCommand,
 } from "@aws-sdk/lib-dynamodb";
+import {
+  DROP_PICKUP_CONDITION,
+  DROP_PICKUP_UPDATE,
+} from "./pickupWrites.mjs";
 
 function isConditionalCheckFailed(err) {
   return err?.name === "ConditionalCheckFailedException";
@@ -169,6 +173,48 @@ export function createDynamoStore({
     }
   }
 
+  // Conditional dropout: a single UpdateItem clears the volunteer fields so
+  // future claims pass attribute_not_exists(volunteerId), then reopens it.
+  async function dropPickup({ id, volunteerId, now }) {
+    try {
+      const res = await client.send(
+        new UpdateCommand({
+          TableName: pickupsTable,
+          Key: { id },
+          ConditionExpression: DROP_PICKUP_CONDITION,
+          UpdateExpression: DROP_PICKUP_UPDATE,
+          ExpressionAttributeNames: { "#status": "status" },
+          ExpressionAttributeValues: {
+            ":volunteerId": volunteerId,
+            ":assigned": "Assigned",
+            ":enRoute": "EnRoute",
+            ":reopened": "Reopened",
+            ":one": 1,
+            ":now": now,
+          },
+          ReturnValues: "ALL_NEW",
+        })
+      );
+      const pickup = res.Attributes ?? (await getPickup(id));
+      return { ok: true, pickup };
+    } catch (err) {
+      if (!isConditionalCheckFailed(err)) throw err;
+
+      const current = await getPickup(id);
+      if (!current) {
+        return { ok: false, reason: "NOT_FOUND" };
+      }
+
+      const droppable = current.status === "Assigned" || current.status === "EnRoute";
+      const reason = !droppable
+        ? "INVALID_STATUS"
+        : current.volunteerId !== volunteerId
+          ? "NOT_OWNER"
+          : "INVALID_STATUS";
+      return { ok: false, reason, pickup: current };
+    }
+  }
+
   async function listPickups({ listingId, shelterId, volunteerId, status } = {}) {
     const names = {};
     const values = {};
@@ -224,6 +270,25 @@ export function createDynamoStore({
     return item;
   }
 
+  async function listEvents(pickupId) {
+    const items = [];
+    let startKey;
+    do {
+      const res = await client.send(
+        new QueryCommand({
+          TableName: eventsTable,
+          KeyConditionExpression: "pickupId = :pickupId",
+          ExpressionAttributeValues: { ":pickupId": pickupId },
+          ScanIndexForward: true,
+          ExclusiveStartKey: startKey,
+        })
+      );
+      items.push(...(res.Items ?? []));
+      startKey = res.LastEvaluatedKey;
+    } while (startKey);
+    return items;
+  }
+
   return {
     getListing,
     putListing: async (item) => {
@@ -238,6 +303,8 @@ export function createDynamoStore({
     putPickup,
     listPickups,
     claimPickup,
+    dropPickup,
     putEvent,
+    listEvents,
   };
 }

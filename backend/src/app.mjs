@@ -5,13 +5,21 @@ import {
   PICKUP_STATUSES,
   parseCoordParam,
   validateCreateListing,
+  validateDropPickup,
   validateShelterClaim,
   validateVolunteerClaim,
 } from "./validation.mjs";
+import {
+  buildDropNudgeText,
+  parseVolunteerRoster,
+  selectNextVolunteer,
+} from "./notify.mjs";
 import { createVoiceController } from "./voice.mjs";
 
 const CLAIM_PATH = /^\/listings\/([^/]+)\/claims$/;
 const PICKUP_CLAIM_PATH = /^\/pickups\/([^/]+)\/claim$/;
+const PICKUP_DROP_PATH = /^\/pickups\/([^/]+)\/drop$/;
+const PICKUP_DETAIL_PATH = /^\/pickups\/([^/]+)$/;
 const CACHED_BRIEF_KEY = "briefs/pickup-brief-fallback.mp3";
 const VOICE_JOB_PATH = /^\/voice\/([^/]+)$/;
 
@@ -67,6 +75,9 @@ export function createApp({
   briefWriter = null,
   briefTimeoutMs = 4000,
   fallbackAudioUrl = defaultFallbackAudioUrl(),
+  env = process.env,
+  telegramFetch = (...args) => fetch(...args),
+  logger = console,
 }) {
   const voice = createVoiceController({
     voiceStore,
@@ -311,6 +322,168 @@ export function createApp({
     return json(200, { pickup: safePickup, brief });
   }
 
+  async function handleDropPickup(pickupId, body) {
+    const { value, error } = validateDropPickup(body);
+    if (error) {
+      return json(400, { error: "VALIDATION_ERROR", message: error });
+    }
+
+    const at = now();
+    const result = await store.dropPickup({
+      id: pickupId,
+      volunteerId: value.volunteerId,
+      now: at,
+    });
+
+    if (!result.ok) {
+      if (result.reason === "NOT_FOUND") {
+        return json(404, {
+          error: "NOT_FOUND",
+          message: "Pickup not found.",
+        });
+      }
+
+      const current = result.pickup ?? {};
+      const status = current.status ?? "Assigned";
+      const message =
+        result.reason === "NOT_OWNER"
+          ? "Only the assigned volunteer can drop this pickup."
+          : `Pickup cannot be dropped in status ${status}.`;
+      return json(409, { error: result.reason, status, message });
+    }
+
+    const pickup = result.pickup;
+    await store.putEvent({
+      pickupId: pickup.id,
+      sk: `${at}#${newId()}`,
+      type: "DROPPED",
+      actor: value.volunteerId,
+      message: `Volunteer ${value.volunteerId} dropped pickup${
+        value.reason ? `: ${value.reason}` : ""
+      }. Reopened for the next volunteer.`,
+      at,
+    });
+
+    const safePickup = stripCode(pickup);
+    const listing =
+      typeof store.getListing === "function"
+        ? await store.getListing(pickup.listingId)
+        : null;
+    // Never let nudge delivery (or Telegram latency) fail or block the drop.
+    try {
+      let events = [];
+      if (typeof store.listEvents === "function") {
+        events = await store.listEvents(pickup.id);
+      }
+      const roster = parseVolunteerRoster(env.VOLUNTEER_ROSTER);
+      const excludedVolunteerIds = events
+        .filter((event) => event.type === "DROPPED")
+        .map((event) => event.actor)
+        .filter(Boolean);
+      const nextVolunteer = selectNextVolunteer({
+        roster,
+        droppedVolunteerId: value.volunteerId,
+        excludedVolunteerIds,
+      });
+      if (nextVolunteer) {
+        const text = buildDropNudgeText({
+          pickup: safePickup,
+          nextVolunteer,
+          listing,
+        });
+        const token =
+          typeof env.TELEGRAM_BOT_TOKEN === "string"
+            ? env.TELEGRAM_BOT_TOKEN.trim()
+            : "";
+        const chatId =
+          typeof env.TELEGRAM_CHAT_ID === "string"
+            ? env.TELEGRAM_CHAT_ID.trim()
+            : "";
+
+        if (token && chatId) {
+          try {
+            Promise.resolve(
+              telegramFetch(
+                `https://api.telegram.org/bot${token}/sendMessage`,
+                {
+                  method: "POST",
+                  headers: { "content-type": "application/json" },
+                  body: JSON.stringify({ chat_id: chatId, text }),
+                }
+              )
+            )
+              .then((res) => {
+                if (res && res.ok === false) {
+                  logger.warn?.(
+                    "[LastThali nudge] Telegram API returned non-OK status",
+                    res.status
+                  );
+                }
+              })
+              .catch((err) => {
+                logger.warn?.(
+                  "[LastThali nudge] Telegram send failed",
+                  err?.message ?? String(err)
+                );
+              });
+          } catch (err) {
+            logger.warn?.(
+              "[LastThali nudge] Telegram send failed",
+              err?.message ?? String(err)
+            );
+          }
+        } else {
+          logger.log(
+            "[LastThali nudge]",
+            JSON.stringify({
+              channel: "console",
+              pickupId: pickup.id,
+              volunteerId: nextVolunteer.id,
+              volunteerName: nextVolunteer.name,
+              text,
+            })
+          );
+        }
+      }
+    } catch (err) {
+      logger.warn?.(
+        "[LastThali nudge] failed to dispatch nudge",
+        err?.message ?? String(err)
+      );
+    }
+
+    return json(200, { pickup: safePickup });
+  }
+
+  async function handleGetPickup(pickupId, query = {}) {
+    const pickup = await store.getPickup(pickupId);
+    if (!pickup) {
+      return json(404, {
+        error: "NOT_FOUND",
+        message: "Pickup not found.",
+      });
+    }
+
+    const scopedShelterId =
+      typeof query.shelterId === "string" && query.shelterId.trim().length > 0
+        ? query.shelterId.trim()
+        : null;
+    const visiblePickup =
+      scopedShelterId && pickup.shelterId === scopedShelterId
+        ? { ...pickup }
+        : stripCode(pickup);
+
+    const rawEvents =
+      typeof store.listEvents === "function"
+        ? await store.listEvents(pickupId)
+        : [];
+    const events = [...rawEvents].sort((a, b) =>
+      String(a.sk ?? a.at ?? "").localeCompare(String(b.sk ?? b.at ?? ""))
+    );
+
+    return json(200, { pickup: visiblePickup, events });
+  }
+
   async function handleListPickups(query = {}) {
     const { status, listingId, shelterId, volunteerId } = query;
     if (status && !PICKUP_STATUSES.has(status)) {
@@ -367,6 +540,24 @@ export function createApp({
         return handleClaimPickup(
           decodeURIComponent(volunteerClaimMatch[1]),
           body
+        );
+      }
+
+      const pickupDropMatch =
+        method === "POST" ? PICKUP_DROP_PATH.exec(path) : null;
+      if (pickupDropMatch) {
+        return handleDropPickup(
+          decodeURIComponent(pickupDropMatch[1]),
+          body
+        );
+      }
+
+      const pickupDetailMatch =
+        method === "GET" ? PICKUP_DETAIL_PATH.exec(path) : null;
+      if (pickupDetailMatch) {
+        return handleGetPickup(
+          decodeURIComponent(pickupDetailMatch[1]),
+          query
         );
       }
 

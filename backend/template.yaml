@@ -7,6 +7,15 @@ Parameters:
     Type: String
     Default: "*"
     Description: CORS origin for Amplify Hosting or local Vite dev server
+  TelegramBotToken:
+    Type: String
+    Default: ""
+    NoEcho: true
+    Description: Optional Telegram bot token for dropout nudges (leave blank to use console logging)
+  TelegramChatId:
+    Type: String
+    Default: ""
+    Description: Optional Telegram chat ID that receives dropout nudges
 
 Globals:
   Function:
@@ -22,6 +31,8 @@ Globals:
         PICKUPS_TABLE: !Ref PickupsTable
         EVENTS_TABLE: !Ref EventsTable
         AUDIO_BUCKET: !Ref AudioBucket
+        TELEGRAM_BOT_TOKEN: !Ref TelegramBotToken
+        TELEGRAM_CHAT_ID: !Ref TelegramChatId
 
 Resources:
   HttpApi:
@@ -164,11 +175,23 @@ Resources:
             ApiId: !Ref HttpApi
             Path: /pickups
             Method: GET
+        GetPickup:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /pickups/{id}
+            Method: GET
         ClaimPickup:
           Type: HttpApi
           Properties:
             ApiId: !Ref HttpApi
             Path: /pickups/{id}/claim
+            Method: POST
+        DropPickup:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /pickups/{id}/drop
             Method: POST
         StartVoiceJob:
           Type: HttpApi

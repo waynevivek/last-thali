@@ -2,6 +2,8 @@ import type { StorageLike } from "../session";
 import {
   ApiError,
   type CreateListingRequest,
+  type DropPickupRequest,
+  type DropPickupResponse,
   type LastThaliApi,
   type ListPickupsParams,
   type Listing,
@@ -9,6 +11,8 @@ import {
   type ListingStatus,
   type MediaFormat,
   type Pickup,
+  type PickupDetailResponse,
+  type PickupEvent,
   type PickupStatus,
   type ShelterClaimRequest,
   type ShelterClaimResponse,
@@ -42,14 +46,7 @@ function buildTemplateBriefText(pickup: { quantity: number }, listing: Listing |
   );
 }
 
-interface MockEvent {
-  pickupId: string;
-  sk: string;
-  type: string;
-  actor: string;
-  message: string;
-  at: string;
-}
+type MockEvent = PickupEvent;
 
 interface MockVoiceJobRecord {
   jobId: string;
@@ -448,6 +445,87 @@ export function createMockApi({
       };
 
       return { pickup: stripCode(pickup), brief };
+    },
+
+    async dropPickup(
+      pickupId: string,
+      input: DropPickupRequest
+    ): Promise<DropPickupResponse> {
+      const at = now();
+      const volunteerId = input.volunteerId?.trim() ?? "";
+      if (!volunteerId) {
+        throw new ApiError(400, "VALIDATION_ERROR", "volunteerId is required.");
+      }
+
+      const pickups = readPickups(storage);
+      const pickup = pickups.find((item) => item.id === pickupId);
+      if (!pickup) {
+        throw new ApiError(404, "NOT_FOUND", "Pickup not found.");
+      }
+
+      const droppable =
+        pickup.status === "Assigned" || pickup.status === "EnRoute";
+      if (!droppable) {
+        throw new ApiError(
+          409,
+          "INVALID_STATUS",
+          `Pickup cannot be dropped in status ${pickup.status}.`,
+          { status: pickup.status }
+        );
+      }
+      if (pickup.volunteerId !== volunteerId) {
+        throw new ApiError(
+          409,
+          "NOT_OWNER",
+          "Only the assigned volunteer can drop this pickup.",
+          { status: pickup.status }
+        );
+      }
+
+      const reason = input.reason?.trim();
+      const droppedName = pickup.volunteerName ?? volunteerId;
+      // Mirror DynamoDB REMOVE: delete the attributes entirely so a future
+      // claim still satisfies attribute_not_exists(volunteerId).
+      delete pickup.volunteerId;
+      delete pickup.volunteerName;
+      delete pickup.eta;
+      pickup.status = "Reopened";
+      pickup.version = (pickup.version ?? 1) + 1;
+      pickup.updatedAt = at;
+      writePickups(storage, pickups);
+
+      const event: MockEvent = {
+        pickupId: pickup.id,
+        sk: `${at}#${newId()}`,
+        type: "DROPPED",
+        actor: volunteerId,
+        message: `${droppedName} dropped pickup${
+          reason ? `: ${reason}` : ""
+        }. Reopened for the next volunteer.`,
+        at,
+      };
+      writeEvents(storage, [...readEvents(storage), event]);
+
+      return { pickup: stripCode(pickup) };
+    },
+
+    async getPickup(
+      pickupId: string,
+      params: { shelterId?: string } = {}
+    ): Promise<PickupDetailResponse> {
+      const pickup = readPickups(storage).find((item) => item.id === pickupId);
+      if (!pickup) {
+        throw new ApiError(404, "NOT_FOUND", "Pickup not found.");
+      }
+      const scopedShelterId = params.shelterId?.trim();
+      const visiblePickup: Pickup =
+        scopedShelterId && pickup.shelterId === scopedShelterId
+          ? { ...pickup }
+          : stripCode(pickup);
+      const events = readEvents(storage)
+        .filter((event) => event.pickupId === pickupId)
+        .sort((a, b) => String(a.sk ?? a.at).localeCompare(String(b.sk ?? b.at)));
+      return { pickup: visiblePickup, events };
     },
 
     async startVoiceJob(input: VoiceStartRequest): Promise<VoiceStartResponse> {
