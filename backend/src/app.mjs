@@ -6,9 +6,12 @@ import {
   parseCoordParam,
   validateCreateListing,
   validateShelterClaim,
+  validateVolunteerClaim,
 } from "./validation.mjs";
 
 const CLAIM_PATH = /^\/listings\/([^/]+)\/claims$/;
+const PICKUP_CLAIM_PATH = /^\/pickups\/([^/]+)\/claim$/;
+const CACHED_BRIEF_KEY = "briefs/pickup-brief-fallback.mp3";
 
 function json(status, body) {
   return { status, body };
@@ -23,11 +26,41 @@ function stripCode(pickup) {
   return rest;
 }
 
+function defaultFallbackAudioUrl() {
+  const bucket = process.env.AUDIO_BUCKET;
+  if (bucket) {
+    return `https://${bucket}.s3.ap-south-1.amazonaws.com/${CACHED_BRIEF_KEY}`;
+  }
+  return "https://last-thali-audio.s3.ap-south-1.amazonaws.com/briefs/pickup-brief-fallback.mp3";
+}
+
+function buildTemplateBriefText({ pickup, listing }) {
+  const address = listing?.address?.trim() || "caterer pickup address";
+  const gate = listing?.gateNote?.trim() ? ` ${listing.gateNote.trim()}.` : "";
+  const cutoff = listing?.pickupBy ? ` Cutoff ${listing.pickupBy}.` : "";
+  return (
+    `Aapko ${pickup.quantity} sealed veg meals ${address} se lene hain.${gate}\n` +
+    `Sealed boxes check karo aur shelter par 4-digit code se handoff confirm karo.${cutoff}`
+  );
+}
+
+function withTimeout(promise, ms) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error("BRIEF_TIMEOUT")), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 export function createApp({
   store,
   now = () => new Date().toISOString(),
   newId = () => randomUUID(),
   newCode = randomDeliveryCode,
+  // Optional live brief writer (wired to Bedrock + Polly in Ticket #9).
+  briefWriter = null,
+  briefTimeoutMs = 4000,
+  fallbackAudioUrl = defaultFallbackAudioUrl(),
 }) {
   async function handleCreateListing(body) {
     const createdAt = now();
@@ -120,15 +153,14 @@ export function createApp({
     }
 
     const listing = result.listing;
+    // Omit volunteerId/volunteerName/eta entirely (not null) so DynamoDB's
+    // attribute_not_exists(volunteerId) condition works for future claims.
     const pickup = {
       id: newId(),
       listingId,
       shelterId: value.shelterId,
       shelterName: value.shelterName,
       quantity: value.quantity,
-      volunteerId: null,
-      volunteerName: null,
-      eta: null,
       status: "ShelterClaimed",
       version: 1,
       code: newCode(),
@@ -156,6 +188,112 @@ export function createApp({
         status: listing.status,
       },
     });
+  }
+
+  async function generatePickupBrief({ pickup, listing }) {
+    const fallback = () => ({
+      text: buildTemplateBriefText({ pickup, listing }),
+      audioUrl: fallbackAudioUrl,
+      cached: true,
+    });
+
+    if (typeof briefWriter !== "function") {
+      return fallback();
+    }
+
+    try {
+      const result = await withTimeout(
+        Promise.resolve().then(() =>
+          briefWriter({ pickup: stripCode(pickup), listing })
+        ),
+        briefTimeoutMs
+      );
+      if (
+        !result ||
+        typeof result.text !== "string" ||
+        result.text.trim().length === 0 ||
+        typeof result.audioUrl !== "string" ||
+        result.audioUrl.trim().length === 0
+      ) {
+        return fallback();
+      }
+      return {
+        text: result.text.trim(),
+        audioUrl: result.audioUrl.trim(),
+        cached: false,
+      };
+    } catch {
+      // Never block or fail a won claim on AI/audio latency or errors.
+      return fallback();
+    }
+  }
+
+  async function handleClaimPickup(pickupId, body) {
+    const { value, error } = validateVolunteerClaim(body);
+    if (error) {
+      return json(400, { error: "VALIDATION_ERROR", message: error });
+    }
+
+    const at = now();
+    const result = await store.claimPickup({
+      id: pickupId,
+      volunteerId: value.volunteerId,
+      volunteerName: value.volunteerName,
+      eta: value.eta,
+      now: at,
+    });
+
+    if (!result.ok) {
+      if (result.reason === "NOT_FOUND") {
+        return json(404, {
+          error: "NOT_FOUND",
+          message: "Pickup not found.",
+        });
+      }
+
+      const current = result.pickup ?? {};
+      const winner =
+        result.reason === "ALREADY_CLAIMED" && current.volunteerId
+          ? {
+              volunteerId: current.volunteerId,
+              name: current.volunteerName ?? "",
+            }
+          : null;
+      const eta = current.eta ?? null;
+      const status = current.status ?? "Expired";
+      const message = winner
+        ? `Too late: ${winner.name} already claimed this pickup, ETA ${
+            eta ?? "unknown"
+          }.`
+        : `Pickup cannot be claimed in status ${status}.`;
+
+      return json(409, {
+        error: result.reason,
+        winner,
+        eta,
+        status,
+        message,
+      });
+    }
+
+    const pickup = result.pickup;
+    await store.putEvent({
+      pickupId: pickup.id,
+      sk: `${at}#${newId()}`,
+      type: "VOLUNTEER_CLAIMED",
+      actor: value.volunteerId,
+      message: `${value.volunteerName} claimed pickup, ETA ${value.eta}.`,
+      at,
+    });
+
+    const safePickup = stripCode(pickup);
+    const listing =
+      typeof store.getListing === "function"
+        ? await store.getListing(pickup.listingId)
+        : null;
+    const brief = await generatePickupBrief({ pickup: safePickup, listing });
+
+    return json(200, { pickup: safePickup, brief });
   }
 
   async function handleListPickups(query = {}) {
@@ -200,9 +338,21 @@ export function createApp({
         return handleListListings(query);
       }
 
-      const claimMatch = method === "POST" ? CLAIM_PATH.exec(path) : null;
-      if (claimMatch) {
-        return handleClaimListing(decodeURIComponent(claimMatch[1]), body);
+      const shelterClaimMatch = method === "POST" ? CLAIM_PATH.exec(path) : null;
+      if (shelterClaimMatch) {
+        return handleClaimListing(
+          decodeURIComponent(shelterClaimMatch[1]),
+          body
+        );
+      }
+
+      const volunteerClaimMatch =
+        method === "POST" ? PICKUP_CLAIM_PATH.exec(path) : null;
+      if (volunteerClaimMatch) {
+        return handleClaimPickup(
+          decodeURIComponent(volunteerClaimMatch[1]),
+          body
+        );
       }
 
       if (method === "GET" && path === "/pickups") {

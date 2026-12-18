@@ -11,12 +11,27 @@ import {
   type ShelterClaimRequest,
   type ShelterClaimResponse,
   type ShelterPickup,
+  type VolunteerClaimRequest,
+  type VolunteerClaimResponse,
+  type VolunteerPickup,
 } from "../types";
 
 const LISTINGS_KEY = "last-thali:mock-listings";
 const PICKUPS_KEY = "last-thali:mock-pickups";
 const EVENTS_KEY = "last-thali:mock-events";
 const EARTH_RADIUS_KM = 6371;
+const FALLBACK_BRIEF_AUDIO_URL =
+  "https://last-thali-audio.s3.ap-south-1.amazonaws.com/briefs/pickup-brief-fallback.mp3";
+
+function buildTemplateBriefText(pickup: { quantity: number }, listing: Listing | null): string {
+  const address = listing?.address?.trim() || "caterer pickup address";
+  const gate = listing?.gateNote?.trim() ? ` ${listing.gateNote.trim()}.` : "";
+  const cutoff = listing?.pickupBy ? ` Cutoff ${listing.pickupBy}.` : "";
+  return (
+    `Aapko ${pickup.quantity} sealed veg meals ${address} se lene hain.${gate}\n` +
+    `Sealed boxes check karo aur shelter par 4-digit code se handoff confirm karo.${cutoff}`
+  );
+}
 
 interface MockEvent {
   pickupId: string;
@@ -80,7 +95,7 @@ function writeEvents(storage: StorageLike, events: MockEvent[]): void {
   writeArray(storage, EVENTS_KEY, events);
 }
 
-function stripCode(pickup: ShelterPickup): Pickup {
+function stripCode(pickup: ShelterPickup): VolunteerPickup {
   const { code: _code, ...rest } = pickup;
   return rest;
 }
@@ -228,15 +243,14 @@ export function createMockApi({
       }
       writeListings(storage, listings);
 
+      // Omit volunteerId/volunteerName/eta (not null) so the claim condition
+      // mirrors DynamoDB's attribute_not_exists(volunteerId).
       const pickup: ShelterPickup = {
         id: newId(),
         listingId: listing.id,
         shelterId,
         shelterName,
         quantity: input.quantity,
-        volunteerId: null,
-        volunteerName: null,
-        eta: null,
         status: "ShelterClaimed",
         version: 1,
         code: newCode(),
@@ -280,6 +294,88 @@ export function createMockApi({
             : stripCode(pickup)
         )
         .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+    },
+
+    async claimPickup(
+      pickupId: string,
+      input: VolunteerClaimRequest
+    ): Promise<VolunteerClaimResponse> {
+      const at = now();
+      const volunteerId = input.volunteerId?.trim() ?? "";
+      const volunteerName = input.volunteerName?.trim() ?? "";
+      const etaMs = Date.parse(input.eta ?? "");
+
+      if (!volunteerId || !volunteerName) {
+        throw new ApiError(400, "VALIDATION_ERROR", "volunteerId and volunteerName are required.");
+      }
+      if (!Number.isFinite(etaMs)) {
+        throw new ApiError(400, "VALIDATION_ERROR", "eta must be an ISO-8601 timestamp.");
+      }
+      const eta = new Date(etaMs).toISOString();
+
+      const pickups = readPickups(storage);
+      const pickup = pickups.find((item) => item.id === pickupId);
+      if (!pickup) {
+        throw new ApiError(404, "NOT_FOUND", "Pickup not found.");
+      }
+
+      const claimable =
+        pickup.status === "ShelterClaimed" || pickup.status === "Reopened";
+      const alreadyClaimed =
+        typeof pickup.volunteerId === "string" && pickup.volunteerId.length > 0;
+
+      if (!claimable || alreadyClaimed) {
+        const winner = alreadyClaimed
+          ? {
+              volunteerId: pickup.volunteerId as string,
+              name: pickup.volunteerName ?? "",
+            }
+          : null;
+        const message = winner
+          ? `Too late: ${winner.name} already claimed this pickup, ETA ${
+              pickup.eta ?? "unknown"
+            }.`
+          : `Pickup cannot be claimed in status ${pickup.status}.`;
+        throw new ApiError(
+          409,
+          alreadyClaimed ? "ALREADY_CLAIMED" : "INVALID_STATUS",
+          message,
+          {
+            winner,
+            eta: pickup.eta ?? null,
+            status: pickup.status,
+          }
+        );
+      }
+
+      // Same conditional semantics as DynamoDB: mutate only when the claim wins.
+      pickup.volunteerId = volunteerId;
+      pickup.volunteerName = volunteerName;
+      pickup.eta = eta;
+      pickup.status = "Assigned";
+      pickup.version = (pickup.version ?? 1) + 1;
+      pickup.updatedAt = at;
+      writePickups(storage, pickups);
+
+      const event: MockEvent = {
+        pickupId: pickup.id,
+        sk: `${at}#${newId()}`,
+        type: "VOLUNTEER_CLAIMED",
+        actor: volunteerId,
+        message: `${volunteerName} claimed pickup, ETA ${eta}.`,
+        at,
+      };
+      writeEvents(storage, [...readEvents(storage), event]);
+
+      const listing =
+        readListings(storage).find((item) => item.id === pickup.listingId) ?? null;
+      const brief = {
+        text: buildTemplateBriefText(pickup, listing),
+        audioUrl: FALLBACK_BRIEF_AUDIO_URL,
+        cached: true,
+      };
+
+      return { pickup: stripCode(pickup), brief };
     },
   };
 }

@@ -9,6 +9,8 @@ import {
   type Pickup,
   type ShelterClaimRequest,
   type ShelterClaimResponse,
+  type VolunteerClaimRequest,
+  type VolunteerClaimResponse,
 } from "../types";
 
 async function parseError(res: Response): Promise<ApiError> {
@@ -88,6 +90,22 @@ export function createLiveApi(baseUrl: string): LastThaliApi {
       if (!res.ok) throw await parseError(res);
       const data = (await res.json()) as { pickups: Pickup[] };
       return data.pickups;
+    },
+
+    async claimPickup(
+      pickupId: string,
+      input: VolunteerClaimRequest
+    ): Promise<VolunteerClaimResponse> {
+      const res = await fetch(
+        `${normalizedBase}/pickups/${encodeURIComponent(pickupId)}/claim`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(input),
+        }
+      );
+      if (!res.ok) throw await parseError(res);
+      return (await res.json()) as VolunteerClaimResponse;
     },
   };
 }

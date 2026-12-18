@@ -117,6 +117,31 @@ export function validateShelterClaim(body) {
   };
 }
 
+export function validateVolunteerClaim(body) {
+  if (!body || typeof body !== "object") {
+    return { error: "Request body must be a JSON object." };
+  }
+
+  for (const field of ["volunteerId", "volunteerName"]) {
+    if (!isNonEmptyString(body[field])) {
+      return { error: `${field} is required.` };
+    }
+  }
+
+  const etaMs = parseIsoMs(body.eta);
+  if (!Number.isFinite(etaMs)) {
+    return { error: "eta is required and must be an ISO-8601 timestamp." };
+  }
+
+  return {
+    value: {
+      volunteerId: body.volunteerId.trim(),
+      volunteerName: body.volunteerName.trim(),
+      eta: new Date(etaMs).toISOString(),
+    },
+  };
+}
+
 export function parseCoordParam(raw) {
   if (raw === undefined || raw === null || raw === "") return NaN;
   const num = Number(raw);

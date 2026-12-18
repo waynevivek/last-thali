@@ -133,6 +133,7 @@ export function App() {
         )}
         {profile.role === "volunteer" && (
           <VolunteerView
+            api={api}
             profile={profile}
             openListingCount={listings.length}
           />

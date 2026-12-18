@@ -109,11 +109,64 @@ export function createDynamoStore({
     }
   }
 
+  async function getPickup(id) {
+    const res = await client.send(
+      new GetCommand({ TableName: pickupsTable, Key: { id } })
+    );
+    return res.Item ?? null;
+  }
+
   async function putPickup(item) {
     await client.send(
       new PutCommand({ TableName: pickupsTable, Item: item })
     );
     return item;
+  }
+
+  // Atomic volunteer claim race: attribute_not_exists(volunteerId) guarantees
+  // at most one winner; status must be claimable (ShelterClaimed or Reopened).
+  async function claimPickup({ id, volunteerId, volunteerName, eta, now }) {
+    try {
+      const res = await client.send(
+        new UpdateCommand({
+          TableName: pickupsTable,
+          Key: { id },
+          ConditionExpression:
+            "attribute_not_exists(volunteerId) AND #status IN (:shelterClaimed, :reopened)",
+          UpdateExpression:
+            "SET volunteerId = :volunteerId, volunteerName = :volunteerName, eta = :eta, #status = :assigned, version = version + :one, updatedAt = :now",
+          ExpressionAttributeNames: { "#status": "status" },
+          ExpressionAttributeValues: {
+            ":shelterClaimed": "ShelterClaimed",
+            ":reopened": "Reopened",
+            ":assigned": "Assigned",
+            ":volunteerId": volunteerId,
+            ":volunteerName": volunteerName,
+            ":eta": eta,
+            ":one": 1,
+            ":now": now,
+          },
+          ReturnValues: "ALL_NEW",
+        })
+      );
+      const pickup = res.Attributes ?? (await getPickup(id));
+      return { ok: true, pickup };
+    } catch (err) {
+      if (!isConditionalCheckFailed(err)) throw err;
+
+      const current = await getPickup(id);
+      if (!current) {
+        return { ok: false, reason: "NOT_FOUND" };
+      }
+
+      const alreadyClaimed =
+        typeof current.volunteerId === "string" && current.volunteerId.length > 0;
+      return {
+        ok: false,
+        reason: alreadyClaimed ? "ALREADY_CLAIMED" : "INVALID_STATUS",
+        pickup: current,
+      };
+    }
   }
 
   async function listPickups({ listingId, shelterId, volunteerId, status } = {}) {
@@ -181,8 +234,10 @@ export function createDynamoStore({
     },
     listListingsByStatus,
     reserveListingStock,
+    getPickup,
     putPickup,
     listPickups,
+    claimPickup,
     putEvent,
   };
 }

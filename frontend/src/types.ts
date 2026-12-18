@@ -107,6 +107,31 @@ export interface ShelterClaimResponse {
   };
 }
 
+export interface VolunteerClaimRequest {
+  volunteerId: string;
+  volunteerName: string;
+  eta: string;
+}
+
+export interface PickupBrief {
+  text: string;
+  audioUrl: string;
+  cached: boolean;
+}
+
+export interface VolunteerClaimResponse {
+  pickup: VolunteerPickup;
+  brief: PickupBrief;
+}
+
+export interface ClaimConflictDetails {
+  error: "ALREADY_CLAIMED" | "INVALID_STATUS" | string;
+  winner: { volunteerId: string; name: string } | null;
+  eta: string | null;
+  status: PickupStatus;
+  message?: string;
+}
+
 export interface ApiErrorBody {
   error: string;
   message?: string;
@@ -146,4 +171,8 @@ export interface LastThaliApi {
     input: ShelterClaimRequest
   ): Promise<ShelterClaimResponse>;
   listPickups(params?: ListPickupsParams): Promise<Pickup[]>;
+  claimPickup(
+    pickupId: string,
+    input: VolunteerClaimRequest
+  ): Promise<VolunteerClaimResponse>;
 }

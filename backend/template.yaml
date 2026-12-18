@@ -153,6 +153,12 @@ Resources:
             ApiId: !Ref HttpApi
             Path: /pickups
             Method: GET
+        ClaimPickup:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /pickups/{id}/claim
+            Method: POST
 
 Outputs:
   ApiBaseUrl:
