@@ -7,8 +7,10 @@ import {
   validateCreateListing,
   validateShelterClaim,
 } from "./validation.mjs";
+import { createVoiceController } from "./voice.mjs";
 
 const CLAIM_PATH = /^\/listings\/([^/]+)\/claims$/;
+const VOICE_JOB_PATH = /^\/voice\/([^/]+)$/;
 
 function json(status, body) {
   return { status, body };
@@ -25,10 +27,23 @@ function stripCode(pickup) {
 
 export function createApp({
   store,
+  voiceStore,
+  transcribe,
+  extractDraft,
+  lowConfidenceThreshold,
   now = () => new Date().toISOString(),
   newId = () => randomUUID(),
   newCode = randomDeliveryCode,
 }) {
+  const voice = createVoiceController({
+    voiceStore,
+    transcribe,
+    extractDraft,
+    lowConfidenceThreshold,
+    now,
+    newId,
+  });
+
   async function handleCreateListing(body) {
     const createdAt = now();
     const { value, error } = validateCreateListing(body, createdAt);
@@ -207,6 +222,15 @@ export function createApp({
 
       if (method === "GET" && path === "/pickups") {
         return handleListPickups(query);
+      }
+
+      if (method === "POST" && path === "/voice/start") {
+        return voice.start(body);
+      }
+
+      const voiceMatch = method === "GET" ? VOICE_JOB_PATH.exec(path) : null;
+      if (voiceMatch) {
+        return voice.get(decodeURIComponent(voiceMatch[1]));
       }
 
       return json(404, {
