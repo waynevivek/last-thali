@@ -1,0 +1,156 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: LastThali backend stack (locked to ap-south-1 Mumbai)
+
+Parameters:
+  AllowedOrigin:
+    Type: String
+    Default: "*"
+    Description: CORS origin for Amplify Hosting or local Vite dev server
+
+Globals:
+  Function:
+    Runtime: nodejs22.x
+    Architectures:
+      - arm64
+    Timeout: 10
+    MemorySize: 256
+    # Kept outside any VPC for fast cold starts and direct AWS API access.
+    Environment:
+      Variables:
+        LISTINGS_TABLE: !Ref ListingsTable
+        PICKUPS_TABLE: !Ref PickupsTable
+        EVENTS_TABLE: !Ref EventsTable
+        AUDIO_BUCKET: !Ref AudioBucket
+
+Resources:
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins:
+          - !Ref AllowedOrigin
+        AllowMethods:
+          - GET
+          - POST
+          - OPTIONS
+        AllowHeaders:
+          - Content-Type
+
+  # Table 1 of 3: Listings (PK: id, GSI: status + pickupBy)
+  ListingsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: id
+          AttributeType: S
+        - AttributeName: status
+          AttributeType: S
+        - AttributeName: pickupBy
+          AttributeType: S
+      KeySchema:
+        - AttributeName: id
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: StatusPickupByIndex
+          KeySchema:
+            - AttributeName: status
+              KeyType: HASH
+            - AttributeName: pickupBy
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
+  # Table 2 of 3: Pickups (PK: id)
+  PickupsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: id
+          KeyType: HASH
+
+  # Table 3 of 3: Events (PK: pickupId, SK: at#id)
+  EventsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pickupId
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pickupId
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+
+  # Private S3 bucket for voice uploads, voice-jobs/{jobId}.json, and Polly MP3 briefs.
+  AudioBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      CorsConfiguration:
+        CorsRules:
+          - AllowedOrigins:
+              - !Ref AllowedOrigin
+            AllowedMethods:
+              - GET
+            AllowedHeaders:
+              - "*"
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireVoiceArtifacts
+            Status: Enabled
+            Prefix: voice-jobs/
+            ExpirationInDays: 7
+
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: handler.handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ListingsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref PickupsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref EventsTable
+        - S3CrudPolicy:
+            BucketName: !Ref AudioBucket
+      Events:
+        CreateListing:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /listings
+            Method: POST
+        ListListings:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /listings
+            Method: GET
+
+Outputs:
+  ApiBaseUrl:
+    Description: Base URL for the LastThali HTTP API in ap-south-1
+    Value: !Sub "https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com"
+  ListingsTableName:
+    Value: !Ref ListingsTable
+  PickupsTableName:
+    Value: !Ref PickupsTable
+  EventsTableName:
+    Value: !Ref EventsTable
+  AudioBucketName:
+    Value: !Ref AudioBucket

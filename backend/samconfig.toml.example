@@ -1,0 +1,10 @@
+# Copy to samconfig.toml (gitignored) before running `sam deploy`.
+version = 0.1
+
+[default.deploy.parameters]
+stack_name = "last-thali"
+region = "ap-south-1"
+resolve_s3 = true
+confirm_changeset = true
+capabilities = "CAPABILITY_IAM"
+parameter_overrides = "AllowedOrigin=*"
