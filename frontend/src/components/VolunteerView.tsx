@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ApiError,
   type ClaimConflictDetails,
   type DemoProfile,
+  type ImpactStats,
   type LastThaliApi,
   type PickupBrief,
   type PickupStatus,
@@ -12,6 +13,16 @@ import { PickupTimeline } from "./PickupTimeline";
 
 const ACTIVE_STATUSES: PickupStatus[] = ["Assigned", "EnRoute", "PickedUp"];
 const CLAIMABLE_STATUSES: PickupStatus[] = ["ShelterClaimed", "Reopened"];
+
+const STATUS_LABELS: Record<PickupStatus, string> = {
+  ShelterClaimed: "Reserved by shelter",
+  Assigned: "Assigned to you",
+  EnRoute: "On the way",
+  PickedUp: "Picked up",
+  Delivered: "Delivered",
+  Reopened: "Reopened",
+  Expired: "Expired",
+};
 
 function briefStorageKey(pickupId: string): string {
   return `last-thali:volunteer-brief:${pickupId}`;
@@ -40,11 +51,14 @@ function pad(n: number): string {
   return String(n).padStart(2, "0");
 }
 
+function etaInputFromDate(date: Date): string {
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(
+    date.getDate()
+  )}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
 function defaultEtaInput(): string {
-  const d = new Date(Date.now() + 20 * 60_000);
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(
-    d.getHours()
-  )}:${pad(d.getMinutes())}`;
+  return etaInputFromDate(new Date(Date.now() + 20 * 60_000));
 }
 
 function formatEtaTime(iso: string | null | undefined): string {
@@ -57,10 +71,43 @@ function formatEtaTime(iso: string | null | undefined): string {
   });
 }
 
+function etaLabelFromInput(value: string): string {
+  const ms = Date.parse(value);
+  if (!Number.isFinite(ms)) return "Set ETA";
+  return formatEtaTime(new Date(ms).toISOString());
+}
+
+function statusLabel(status: PickupStatus): string {
+  return STATUS_LABELS[status] ?? status;
+}
+
+function conflictStatusLabel(status: PickupStatus, winnerName?: string): string {
+  if (status === "Assigned") {
+    return winnerName ? `Assigned to ${winnerName}` : "Assigned";
+  }
+  if (status === "EnRoute") return "On the way";
+  if (status === "PickedUp") return "Picked up";
+  return statusLabel(status);
+}
+
 interface ConflictState {
   pickupId: string;
   code: string;
   message: string;
+  winnerName?: string;
+  eta?: string | null;
+  status?: PickupStatus;
+  shelterName?: string;
+  quantity?: number;
+}
+
+interface DeliveryReceipt {
+  pickupId: string;
+  quantity: number;
+  shelterName: string;
+  eta: string | null;
+  deliveredAt: string;
+  code: string;
 }
 
 interface VolunteerViewProps {
@@ -68,13 +115,14 @@ interface VolunteerViewProps {
   profile: DemoProfile;
   openListingCount: number;
   onImpactChanged: () => void;
+  refreshSignal?: number;
 }
 
 export function VolunteerView({
   api,
   profile,
-  openListingCount,
   onImpactChanged,
+  refreshSignal,
 }: VolunteerViewProps) {
   const [claimable, setClaimable] = useState<VolunteerPickup[]>([]);
   const [myPickup, setMyPickup] = useState<VolunteerPickup | null>(null);
@@ -91,6 +139,11 @@ export function VolunteerView({
   const [deliveryCode, setDeliveryCode] = useState("");
   const [statusBusy, setStatusBusy] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
+  const [receipt, setReceipt] = useState<DeliveryReceipt | null>(null);
+  const [receiptImpact, setReceiptImpact] = useState<ImpactStats | null>(null);
+  const raceAlertRef = useRef<HTMLDivElement | null>(null);
+  const claimListRef = useRef<HTMLElement | null>(null);
+  const lastRefreshSignalRef = useRef(refreshSignal);
 
   const loadPickups = useCallback(async () => {
     setLoading(true);
@@ -123,6 +176,18 @@ export function VolunteerView({
     void loadPickups();
   }, [loadPickups]);
 
+  useEffect(() => {
+    if (refreshSignal === undefined || refreshSignal === lastRefreshSignalRef.current) {
+      return;
+    }
+    lastRefreshSignalRef.current = refreshSignal;
+    void loadPickups();
+  }, [refreshSignal, loadPickups]);
+
+  useEffect(() => {
+    if (conflict) raceAlertRef.current?.focus();
+  }, [conflict]);
+
   // Mock mode: refresh when another tab claims or drops a pickup.
   useEffect(() => {
     if (api.mode !== "mock") return;
@@ -140,6 +205,8 @@ export function VolunteerView({
     setConflict(null);
     setNotice(null);
     setFormError(null);
+    setError(null);
+    setStatusError(null);
 
     const etaMs = Date.parse(etaInput);
     if (!Number.isFinite(etaMs)) {
@@ -158,6 +225,8 @@ export function VolunteerView({
       setBrief(res.brief);
       storeBrief(pickup.id, res.brief);
       setAudioUnavailable(false);
+      setReceipt(null);
+      setReceiptImpact(null);
       setClaimable((prev) => prev.filter((p) => p.id !== pickup.id));
       setNotice(
         `You won the pickup! ${
@@ -173,13 +242,24 @@ export function VolunteerView({
             : `This pickup is no longer claimable (${
                 details.status ?? "unknown"
               }).`;
-        setConflict({ pickupId: pickup.id, code: err.code, message });
+        setConflict({
+          pickupId: pickup.id,
+          code: err.code,
+          message,
+          winnerName: details.winner?.name,
+          eta: details.eta ?? null,
+          status: details.status,
+          shelterName: pickup.shelterName,
+          quantity: pickup.quantity,
+        });
         void loadPickups();
       } else if (err instanceof ApiError && err.status === 404) {
         setConflict({
           pickupId: pickup.id,
           code: "NOT_FOUND",
           message: "This pickup no longer exists.",
+          shelterName: pickup.shelterName,
+          quantity: pickup.quantity,
         });
         void loadPickups();
       } else {
@@ -197,6 +277,7 @@ export function VolunteerView({
     setConflict(null);
     setNotice(null);
     setFormError(null);
+    setStatusError(null);
     setDroppingId(myPickup.id);
     try {
       await api.dropPickup(myPickup.id, { volunteerId: profile.id });
@@ -218,105 +299,324 @@ export function VolunteerView({
 
   async function advanceStatus(status: "EnRoute" | "PickedUp" | "Delivered") {
     if (!myPickup || statusBusy || droppingId) return;
+    const pickup = myPickup;
+    const submittedCode = deliveryCode;
     setStatusBusy(true);
     setStatusError(null);
     setNotice(null);
     try {
-      const updated = await api.updatePickupStatus(myPickup.id, {
+      const updated = await api.updatePickupStatus(pickup.id, {
         actorId: profile.id,
         role: "volunteer",
         status,
-        ...(status === "Delivered" ? { code: deliveryCode } : {}),
+        ...(status === "Delivered" ? { code: submittedCode } : {}),
       });
-      setMyPickup(status === "Delivered" ? null : updated as VolunteerPickup);
       setDeliveryCode("");
       if (status === "Delivered") {
+        const delivered = updated as VolunteerPickup;
+        setReceipt({
+          pickupId: pickup.id,
+          quantity: pickup.quantity,
+          shelterName: pickup.shelterName,
+          eta: pickup.eta ?? null,
+          deliveredAt: delivered.updatedAt || new Date().toISOString(),
+          code: submittedCode,
+        });
+        setReceiptImpact(null);
+        setMyPickup(null);
         setBrief(null);
         setAudioUnavailable(false);
         try {
-          sessionStorage.removeItem(briefStorageKey(myPickup.id));
+          sessionStorage.removeItem(briefStorageKey(pickup.id));
         } catch {
           // Delivery confirmation does not depend on browser storage.
         }
+        setNotice("Delivery confirmed. This pickup is now complete.");
+        api
+          .getImpact()
+          .then((stats) => setReceiptImpact(stats))
+          .catch(() => setReceiptImpact(null));
+      } else {
+        setMyPickup(updated as VolunteerPickup);
+        setNotice(
+          status === "EnRoute"
+            ? "On the way — collect the sealed meals from the caterer, then head to the shelter."
+            : "Picked up — enter the shelter’s 4-digit delivery code below."
+        );
       }
-      setNotice(
-        status === "Delivered"
-          ? "Delivery confirmed. This pickup is now complete."
-          : `Pickup status updated to ${status}.`
-      );
       onImpactChanged();
       void loadPickups();
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
         if (err.code === "INVALID_CODE") {
-          setStatusError("INVALID_CODE — that 4-digit code does not match. Check with the shelter and try again.");
+          setStatusError(
+            "INVALID_CODE — that 4-digit code does not match. Ask the shelter to read the code again, then try once more."
+          );
         } else if (err.code === "INVALID_TRANSITION") {
-          setStatusError("INVALID_TRANSITION — this pickup has moved to another status. Refresh and continue from the current step.");
+          setStatusError(
+            "INVALID_TRANSITION — this pickup has moved to another status. Refresh and continue from the current step."
+          );
         } else if (err.code === "NOT_OWNER") {
-          setStatusError("NOT_OWNER — this pickup is assigned to another volunteer.");
+          setStatusError(
+            "NOT_OWNER — this pickup is assigned to another volunteer."
+          );
         } else {
           setStatusError(err.message);
         }
         void loadPickups();
       } else {
-        setStatusError(err instanceof Error ? err.message : "Could not update pickup status.");
+        setStatusError(
+          err instanceof Error ? err.message : "Could not update pickup status."
+        );
       }
     } finally {
       setStatusBusy(false);
     }
   }
 
+  function handleConflictNext() {
+    setConflict(null);
+    if (claimable.length > 0) {
+      claimListRef.current?.focus();
+    } else {
+      void loadPickups();
+    }
+  }
+
+  function handleDismissReceipt() {
+    setReceipt(null);
+    setReceiptImpact(null);
+    claimListRef.current?.focus();
+  }
+
+  const wonNotice = Boolean(notice?.startsWith("You won the pickup"));
+  const noticeTone =
+    notice?.startsWith("Delivery confirmed") || wonNotice
+      ? "alert-ok"
+      : "alert-info";
+
   return (
-    <section className="stack">
-      <div className="card stack">
-        <div className="section-head">
-          <div>
-            <h2>Volunteer dispatch</h2>
-            <p className="muted">
-              Claimable pickups for {profile.name}. {openListingCount} open listing
-              {openListingCount === 1 ? "" : "s"} still waiting on shelters.
-            </p>
-          </div>
-          <button
-            type="button"
-            className="btn-secondary"
-            onClick={() => void loadPickups()}
-          >
-            Refresh
-          </button>
-        </div>
-
-        <label className="field">
-          <span>Your ETA at the shelter / pickup</span>
-          <input
-            type="datetime-local"
-            value={etaInput}
-            onChange={(e) => setEtaInput(e.target.value)}
-          />
-        </label>
-
-        {error && <div className="alert alert-error">{error}</div>}
-        {formError && <div className="alert alert-error">{formError}</div>}
-        {notice && <div className="alert alert-ok">{notice}</div>}
-      </div>
-
-      {myPickup && (
-        <article className="card stack">
+    <section className="stack" aria-label="Volunteer pickups">
+      <section
+        ref={claimListRef}
+        tabIndex={-1}
+        className="stack claim-section"
+        aria-labelledby="claimable-title"
+      >
+        <div className="card stack">
           <div className="section-head">
             <div>
-              <h2>Your active pickup</h2>
+              <h2 id="claimable-title">Claimable pickups</h2>
               <p className="muted">
-                Pickup #{myPickup.id.slice(0, 8)} · ETA{" "}
-                {formatEtaTime(myPickup.eta)}
+                First volunteer to claim wins. If someone beats you to it,
+                you’ll see who took it and their ETA.
               </p>
             </div>
-            <span className="pill pill-cutoff">{myPickup.status}</span>
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => void loadPickups()}
+            >
+              Refresh
+            </button>
           </div>
-          <p className="address">
-            {myPickup.quantity} meals · {myPickup.shelterName}
-          </p>
 
-          <div className="handoff-controls" aria-label="Pickup handoff steps">
+          {claimable.length > 0 && (
+            <div className="eta-row">
+              <label className="field eta-field">
+                <span>Your ETA at the shelter / pickup</span>
+                <input
+                  type="datetime-local"
+                  value={etaInput}
+                  onChange={(e) => {
+                    setEtaInput(e.target.value);
+                    setFormError(null);
+                  }}
+                />
+              </label>
+              <div className="quick-etas" role="group" aria-label="Quick ETA choices">
+                <button
+                  type="button"
+                  className="chip-btn"
+                  onClick={() =>
+                    setEtaInput(etaInputFromDate(new Date(Date.now() + 15 * 60_000)))
+                  }
+                >
+                  +15 min
+                </button>
+                <button
+                  type="button"
+                  className="chip-btn"
+                  onClick={() =>
+                    setEtaInput(etaInputFromDate(new Date(Date.now() + 30 * 60_000)))
+                  }
+                >
+                  +30 min
+                </button>
+                <button
+                  type="button"
+                  className="chip-btn"
+                  onClick={() =>
+                    setEtaInput(etaInputFromDate(new Date(Date.now() + 45 * 60_000)))
+                  }
+                >
+                  +45 min
+                </button>
+              </div>
+            </div>
+          )}
+
+          {error && (
+            <div className="alert alert-error" role="alert">
+              {error}
+            </div>
+          )}
+          {formError && (
+            <div className="alert alert-error" role="alert">
+              {formError}
+            </div>
+          )}
+          {loading && claimable.length === 0 && (
+            <p className="muted" role="status">
+              Loading pickups…
+            </p>
+          )}
+        </div>
+
+        {conflict && (
+          <div
+            ref={raceAlertRef}
+            className="race-card"
+            role="alert"
+            tabIndex={-1}
+            aria-labelledby="race-title"
+          >
+            <div className="race-head">
+              <span className="pill pill-danger">{conflict.code}</span>
+              {conflict.status && (
+                <span className="pill pill-muted">
+                  Now: {conflictStatusLabel(conflict.status, conflict.winnerName)}
+                </span>
+              )}
+            </div>
+            <h3 id="race-title" className="race-title">
+              {conflict.message}
+            </h3>
+            <p className="race-detail">
+              {conflict.winnerName
+                ? `${conflict.winnerName} claimed this pickup first`
+                : "Another volunteer claimed this pickup first"}
+              {conflict.shelterName ? ` for ${conflict.shelterName}` : ""}.{" "}
+              {claimable.length > 0
+                ? "Pick another pickup below, or refresh to see what is still open."
+                : "Refresh to see if any other pickups are still open."}
+            </p>
+            <button
+              type="button"
+              className="btn-secondary race-action"
+              onClick={handleConflictNext}
+            >
+              {claimable.length > 0 ? "Claim another pickup" : "Refresh pickups"}
+            </button>
+          </div>
+        )}
+
+        {!loading &&
+          !error &&
+          !conflict &&
+          claimable.length === 0 &&
+          !myPickup &&
+          !receipt && (
+            <div className="empty" role="status">
+              No pickups waiting for volunteers yet. Reserve meals from a
+              Shelter tab to create one.
+            </div>
+          )}
+
+        {claimable.map((pickup) => {
+          const isClaiming = claimingId === pickup.id;
+          const etaText = etaLabelFromInput(etaInput);
+          return (
+            <article key={pickup.id} className="card listing-card claim-card">
+              <div className="listing-top">
+                <div>
+                  <h3>{pickup.shelterName}</h3>
+                  <p className="muted">Pickup #{pickup.id.slice(0, 8)}</p>
+                </div>
+                <div className="meal-count">
+                  <strong>{pickup.quantity}</strong>
+                  <span>meals</span>
+                </div>
+              </div>
+
+              <div className="badges">
+                <span
+                  className={`pill ${
+                    pickup.status === "Reopened" ? "pill-cutoff" : "pill-muted"
+                  }`}
+                >
+                  {pickup.status === "Reopened"
+                    ? "Reopened — available"
+                    : "Waiting for volunteer"}
+                </span>
+                <span className="pill pill-muted">Your ETA {etaText}</span>
+              </div>
+
+              <p className="muted claim-hint">
+                Collect the sealed meals from the caterer and confirm delivery
+                at the shelter with its 4-digit code.
+              </p>
+
+              <button
+                type="button"
+                className="btn-primary claim-btn"
+                disabled={isClaiming || claimingId !== null}
+                onClick={() => void handleClaim(pickup)}
+              >
+                {isClaiming ? "Claiming…" : "Claim pickup"}
+              </button>
+            </article>
+          );
+        })}
+      </section>
+
+      {notice && (
+        <div className={`alert ${noticeTone}`} role="status">
+          {notice}
+        </div>
+      )}
+
+      {myPickup && (
+        <article
+          className={`card ticket-card ${wonNotice ? "ticket-won" : ""}`}
+          aria-labelledby="active-pickup-title"
+        >
+          <div className="section-head">
+            <div>
+              <h2 id="active-pickup-title">Your active pickup</h2>
+              <p className="muted">Pickup #{myPickup.id.slice(0, 8)}</p>
+            </div>
+            <span className="pill pill-cutoff">{statusLabel(myPickup.status)}</span>
+          </div>
+
+          <div className="ticket-perforation" aria-hidden="true" />
+
+          <dl className="ticket-ledger">
+            <div>
+              <dt>Meals</dt>
+              <dd className="numeral">{myPickup.quantity}</dd>
+            </div>
+            <div>
+              <dt>Shelter</dt>
+              <dd>{myPickup.shelterName}</dd>
+            </div>
+            <div>
+              <dt>ETA</dt>
+              <dd className="mono">{formatEtaTime(myPickup.eta)}</dd>
+            </div>
+          </dl>
+
+          <div className="handoff-controls" role="group" aria-label="Pickup handoff steps">
             {myPickup.status === "Assigned" && (
               <button
                 type="button"
@@ -338,15 +638,17 @@ export function VolunteerView({
               </button>
             )}
             {myPickup.status === "PickedUp" && (
-              <>
+              <div className="code-entry-panel">
                 <label className="field delivery-code-field">
                   <span>Enter the shelter’s 4-digit delivery code</span>
                   <input
                     type="text"
+                    className="code-input"
                     inputMode="numeric"
                     autoComplete="one-time-code"
                     maxLength={4}
                     pattern="[0-9]{4}"
+                    placeholder="• • • •"
                     value={deliveryCode}
                     onChange={(e) => {
                       setDeliveryCode(e.target.value.replace(/\D/g, "").slice(0, 4));
@@ -363,9 +665,13 @@ export function VolunteerView({
                 >
                   {statusBusy ? "Confirming…" : "Confirm delivered"}
                 </button>
-              </>
+              </div>
             )}
-            {statusError && <div className="alert alert-error" role="alert">{statusError}</div>}
+            {statusError && (
+              <div className="alert alert-error" role="alert">
+                {statusError}
+              </div>
+            )}
           </div>
 
           {brief && (
@@ -399,7 +705,7 @@ export function VolunteerView({
             myPickup.status === "EnRoute") && (
             <button
               type="button"
-              className="btn-secondary"
+              className="btn-secondary drop-btn"
               disabled={droppingId !== null || statusBusy}
               onClick={() => void handleDrop()}
             >
@@ -415,68 +721,66 @@ export function VolunteerView({
         </article>
       )}
 
-      <div className="card stack">
-        <div className="section-head">
-          <div>
-            <h2>Claimable pickups</h2>
-            <p className="muted">
-              First volunteer to claim wins; everyone else sees the winner and ETA.
+      {receipt && (
+        <article className="card receipt-card" aria-labelledby="receipt-title">
+          <div className="section-head">
+            <div>
+              <h2 id="receipt-title">Delivery receipt</h2>
+              <p className="muted">This handoff is complete.</p>
+            </div>
+            <span className="pill pill-safe">Delivered</span>
+          </div>
+
+          <div className="ticket-perforation" aria-hidden="true" />
+
+          <dl className="receipt-ledger">
+            <div>
+              <dt>Meals</dt>
+              <dd>
+                <strong className="numeral">{receipt.quantity}</strong> meals
+              </dd>
+            </div>
+            <div>
+              <dt>Shelter</dt>
+              <dd>{receipt.shelterName}</dd>
+            </div>
+            <div>
+              <dt>Pickup window</dt>
+              <dd>
+                ETA {formatEtaTime(receipt.eta)} → delivered{" "}
+                {formatEtaTime(receipt.deliveredAt)}
+              </dd>
+            </div>
+            <div>
+              <dt>Delivery code used</dt>
+              <dd>
+                <span className="receipt-code">
+                  {receipt.code.split("").join(" ")}
+                </span>{" "}
+                <span className="verified-note">verified</span>
+              </dd>
+            </div>
+          </dl>
+
+          {receiptImpact && (
+            <p className="receipt-impact" role="status">
+              {`Impact +1 pickup · ${receiptImpact.pickupsCompleted} pickup${
+                receiptImpact.pickupsCompleted === 1 ? "" : "s"
+              } completed · ${receiptImpact.mealsRescued} meal${
+                receiptImpact.mealsRescued === 1 ? "" : "s"
+              } rescued`}
             </p>
-          </div>
-        </div>
+          )}
 
-        {loading && <p className="muted">Loading pickups…</p>}
-        {!loading && !error && claimable.length === 0 && (
-          <div className="empty">
-            No pickups waiting for volunteers yet. Reserve meals from a Shelter
-            tab to create one.
-          </div>
-        )}
-      </div>
-
-      {claimable.map((pickup) => {
-        const pickupConflict =
-          conflict?.pickupId === pickup.id ? conflict : null;
-        const isClaiming = claimingId === pickup.id;
-        return (
-          <article key={pickup.id} className="card listing-card">
-            <div className="listing-top">
-              <div>
-                <h3>
-                  {pickup.quantity} meals · {pickup.shelterName}
-                </h3>
-                <p className="muted">Pickup #{pickup.id.slice(0, 8)}</p>
-              </div>
-              <div className="meal-count">
-                <strong>{pickup.quantity}</strong>
-                <span>meals</span>
-              </div>
-            </div>
-
-            <div className="badges">
-              <span className="pill pill-cutoff">{pickup.status}</span>
-              <span className="pill pill-muted">
-                Reserved {formatEtaTime(pickup.createdAt)}
-              </span>
-            </div>
-
-            <button
-              type="button"
-              className="btn-primary claim-btn"
-              disabled={isClaiming || claimingId !== null}
-              onClick={() => void handleClaim(pickup)}
-            >
-              {isClaiming ? "Claiming…" : "Claim pickup"}
-            </button>
-
-            {pickupConflict && (
-              <div className="alert alert-error" role="alert">
-                <strong>{pickupConflict.code}</strong> — {pickupConflict.message}
-              </div>
-            )}
-          </article>
-        );
-      })}
+          <button
+            type="button"
+            className="btn-secondary receipt-action"
+            onClick={handleDismissReceipt}
+          >
+            Back to claimable pickups
+          </button>
+        </article>
+      )}
     </section>
   );
 }

@@ -12,20 +12,24 @@ import {
 } from "./session";
 import type { DemoProfile, ImpactStats, Listing, Role } from "./types";
 
-const ROLES: { id: Role; label: string }[] = [
-  { id: "caterer", label: "Caterer" },
-  { id: "shelter", label: "Shelter" },
-  { id: "volunteer", label: "Volunteer" },
+const ROLES: { id: Role; label: string; hint: string }[] = [
+  { id: "caterer", label: "Caterer", hint: "Post surplus" },
+  { id: "shelter", label: "Shelter", hint: "Reserve meals" },
+  { id: "volunteer", label: "Volunteer", hint: "Deliver pickup" },
 ];
 
 export function App() {
   const api = useMemo(() => createApiClient(), []);
   const [profile, setProfile] = useState<DemoProfile>(() => loadTabProfile());
+  const [roleProfileIds, setRoleProfileIds] = useState<Partial<Record<Role, string>>>(
+    () => ({ [profile.role]: profile.id })
+  );
   const [listings, setListings] = useState<Listing[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [impact, setImpact] = useState<ImpactStats | null>(null);
   const [impactError, setImpactError] = useState<string | null>(null);
+  const [refreshSignal, setRefreshSignal] = useState(0);
   const feedInFlightRef = useRef(false);
 
   const refreshFeed = useCallback(async () => {
@@ -114,12 +118,23 @@ export function App() {
   }, [api.mode, refreshFeed]);
 
   function switchRole(role: Role) {
-    const next = defaultProfileForRole(role);
+    const savedId = roleProfileIds[role];
+    const savedProfile = profilesForRole(role).find((item) => item.id === savedId);
+    const next = savedProfile ?? defaultProfileForRole(role);
     setProfile(saveTabProfile(next.id));
+    setRoleProfileIds((prev) => ({ ...prev, [role]: next.id }));
   }
 
   function switchProfile(profileId: string) {
-    setProfile(saveTabProfile(profileId));
+    const next = saveTabProfile(profileId);
+    setProfile(next);
+    setRoleProfileIds((prev) => ({ ...prev, [next.role]: next.id }));
+  }
+
+  function refreshDemo() {
+    void refreshFeed();
+    void refreshImpact();
+    setRefreshSignal((value) => value + 1);
   }
 
   const roleProfiles = profilesForRole(profile.role);
@@ -127,78 +142,96 @@ export function App() {
   return (
     <div className="shell">
       <header className="topbar">
-        <div>
+        <div className="brand-block">
           <div className="brand">LastThali</div>
-          <p className="tagline">Winter wedding surplus → safe shelter handoff</p>
+          <p className="tagline">Surplus wedding meals → night shelters</p>
         </div>
         <span
           className={`mode-chip ${api.mode === "live" ? "mode-live" : "mode-mock"}`}
         >
-          {api.mode === "live" ? "Live API" : "Mock API"}
+          <span className="mode-dot" aria-hidden="true" />
+          {api.mode === "live" ? "Live API" : "Demo data"}
         </span>
       </header>
 
-      <nav className="role-tabs" aria-label="Tab role">
-        {ROLES.map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            className={`role-tab ${profile.role === tab.id ? "active" : ""}`}
-            onClick={() => switchRole(tab.id)}
-          >
-            {tab.label}
-          </button>
-        ))}
+      <nav className="role-tabs" aria-label="Choose a role">
+        {ROLES.map((tab) => {
+          const active = profile.role === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              className={`role-tab ${active ? "active" : ""}`}
+              aria-current={active ? "page" : undefined}
+              onClick={() => switchRole(tab.id)}
+            >
+              <span className="role-tab-name">{tab.label}</span>
+              <span className="role-tab-hint">{tab.hint}</span>
+            </button>
+          );
+        })}
       </nav>
 
-      <section className="profile-bar">
-        <label className="profile-select">
-          <span>Active tab profile</span>
-          <select
-            value={profile.id}
-            onChange={(e) => switchProfile(e.target.value)}
-          >
-            {roleProfiles.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name} — {p.subtitle}
-              </option>
-            ))}
-          </select>
-        </label>
-        <span className="session-hint">Stored in sessionStorage per tab</span>
-      </section>
+      <div className="workspace">
+        <aside className="rail" aria-label="Demo context">
+          <section className="profile-bar" aria-label="Viewing profile">
+            <label className="profile-select">
+              <span>Viewing as</span>
+              <select
+                value={profile.id}
+                onChange={(e) => switchProfile(e.target.value)}
+              >
+                {roleProfiles.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              type="button"
+              className="btn-secondary refresh-demo"
+              onClick={refreshDemo}
+            >
+              {api.mode === "mock" ? "Refresh demo" : "Refresh data"}
+            </button>
+          </section>
 
-      <ImpactStrip stats={impact} error={impactError} />
+          <ImpactStrip stats={impact} error={impactError} />
+        </aside>
 
-      <main className="main">
-        {profile.role === "caterer" && (
-          <CatererView
-            key={profile.id}
-            api={api}
-            profile={profile}
-            onCreated={() => void refreshFeed()}
-          />
-        )}
-        {profile.role === "shelter" && (
-          <ShelterFeed
-            api={api}
-            profile={profile}
-            listings={listings}
-            loading={loading}
-            error={error}
-            onRefresh={() => void refreshFeed()}
-            onClaimed={() => void refreshFeed()}
-          />
-        )}
-        {profile.role === "volunteer" && (
-          <VolunteerView
-            api={api}
-            profile={profile}
-            openListingCount={listings.length}
-            onImpactChanged={() => void refreshImpact()}
-          />
-        )}
-      </main>
+        <main className="main">
+          {profile.role === "caterer" && (
+            <CatererView
+              key={profile.id}
+              api={api}
+              profile={profile}
+              onCreated={() => void refreshFeed()}
+            />
+          )}
+          {profile.role === "shelter" && (
+            <ShelterFeed
+              api={api}
+              profile={profile}
+              listings={listings}
+              loading={loading}
+              error={error}
+              refreshSignal={refreshSignal}
+              onRefresh={() => void refreshFeed()}
+              onClaimed={() => void refreshFeed()}
+            />
+          )}
+          {profile.role === "volunteer" && (
+            <VolunteerView
+              api={api}
+              profile={profile}
+              openListingCount={listings.length}
+              refreshSignal={refreshSignal}
+              onImpactChanged={() => void refreshImpact()}
+            />
+          )}
+        </main>
+      </div>
     </div>
   );
 }

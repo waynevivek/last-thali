@@ -1,5 +1,17 @@
 import { useEffect, useState } from "react";
+import { DEMO_PROFILES } from "../profiles";
 import type { LastThaliApi, PickupEvent } from "../types";
+
+const EVENT_LABELS: Record<string, string> = {
+  SHELTER_CLAIMED: "Shelter reserved",
+  VOLUNTEER_CLAIMED: "Volunteer claimed",
+  EN_ROUTE: "On the way",
+  PICKED_UP: "Picked up",
+  DELIVERED: "Delivered",
+  DROPPED: "Dropped & reopened",
+  REOPENED_TIMEOUT: "Reopened",
+  EXPIRED: "Expired",
+};
 
 function formatEventTime(at: string): string {
   const ms = Date.parse(at);
@@ -8,6 +20,11 @@ function formatEventTime(at: string): string {
     hour: "2-digit",
     minute: "2-digit",
   });
+}
+
+function formatActor(actor: string): string {
+  const profile = DEMO_PROFILES.find((item) => item.id === actor);
+  return profile ? profile.name : actor;
 }
 
 interface PickupTimelineProps {
@@ -52,13 +69,25 @@ export function PickupTimeline({
   }, [api, pickupId, shelterId, refreshKey]);
 
   if (error) {
-    return <div className="alert alert-error">{error}</div>;
+    return (
+      <div className="alert alert-error" role="alert">
+        {error}
+      </div>
+    );
   }
   if (loading && events.length === 0) {
-    return <p className="muted">Loading timeline…</p>;
+    return (
+      <p className="muted" role="status">
+        Loading timeline…
+      </p>
+    );
   }
   if (events.length === 0) {
-    return <p className="muted">No timeline events yet.</p>;
+    return (
+      <p className="muted" role="status">
+        No timeline events yet.
+      </p>
+    );
   }
 
   return (
@@ -68,11 +97,13 @@ export function PickupTimeline({
         {events.map((event) => (
           <li key={event.sk} className="timeline-item">
             <div className="timeline-head">
-              <span className="pill pill-muted">{event.type}</span>
-              <span className="muted">{formatEventTime(event.at)}</span>
+              <span className="pill pill-muted">
+                {EVENT_LABELS[event.type] ?? event.type}
+              </span>
+              <span className="muted timeline-time">{formatEventTime(event.at)}</span>
             </div>
             <p>{event.message}</p>
-            <span className="muted">By {event.actor}</span>
+            <span className="muted timeline-actor">By {formatActor(event.actor)}</span>
           </li>
         ))}
       </ol>

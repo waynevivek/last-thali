@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import {
   ApiError,
   type DemoProfile,
@@ -36,6 +36,7 @@ interface ShelterFeedProps {
   listings: Listing[];
   loading: boolean;
   error: string | null;
+  refreshSignal?: number;
   onRefresh: () => void;
   onClaimed: () => void;
 }
@@ -46,6 +47,7 @@ export function ShelterFeed({
   listings,
   loading,
   error,
+  refreshSignal,
   onRefresh,
   onClaimed,
 }: ShelterFeedProps) {
@@ -56,6 +58,7 @@ export function ShelterFeed({
   const [myPickups, setMyPickups] = useState<ShelterPickup[]>([]);
   const [pickupsLoading, setPickupsLoading] = useState(true);
   const [pickupError, setPickupError] = useState<string | null>(null);
+  const lastRefreshSignalRef = useRef(refreshSignal);
 
   const loadPickups = useCallback(async () => {
     try {
@@ -74,6 +77,14 @@ export function ShelterFeed({
   useEffect(() => {
     void loadPickups();
   }, [loadPickups]);
+
+  useEffect(() => {
+    if (refreshSignal === undefined || refreshSignal === lastRefreshSignalRef.current) {
+      return;
+    }
+    lastRefreshSignalRef.current = refreshSignal;
+    void loadPickups();
+  }, [refreshSignal, loadPickups]);
 
   useEffect(() => {
     const interval = window.setInterval(() => void loadPickups(), 5000);
@@ -135,9 +146,9 @@ export function ShelterFeed({
         };
         const message =
           err.code === "INSUFFICIENT_STOCK"
-            ? `Not enough meals — only ${details.remaining ?? 0} left, you asked for ${
-                details.requested ?? parsedQty
-              }.`
+            ? `Only ${details.remaining ?? 0} meal${
+                details.remaining === 1 ? "" : "s"
+              } left — you asked for ${details.requested ?? parsedQty}.`
             : err.code === "LISTING_EXPIRED"
               ? "This listing just closed or passed its pickup cutoff."
               : err.message;
@@ -173,13 +184,13 @@ export function ShelterFeed({
   }
 
   return (
-    <section className="stack">
+    <section className="stack" aria-label="Shelter surplus feed and reservations">
       <div className="card stack">
         <div className="section-head">
           <div>
-            <h2>My reservations</h2>
+            <h2>Open surplus feed</h2>
             <p className="muted">
-              Restored from <code>GET /pickups</code> for {profile.name}.
+              Soonest pickup cutoff first, then nearest to {profile.name}.
             </p>
           </div>
           <button type="button" className="btn-secondary" onClick={handleRefresh}>
@@ -187,56 +198,26 @@ export function ShelterFeed({
           </button>
         </div>
 
-        {pickupError && <div className="alert alert-error">{pickupError}</div>}
-        {!pickupError && !pickupsLoading && myPickups.length === 0 && (
-          <div className="empty">
-            No reservations yet. Claim a quantity from an open listing below.
+        {notice && (
+          <div className="alert alert-ok" role="status">
+            {notice}
           </div>
         )}
-        {myPickups.map((pickup) => (
-          <article key={pickup.id} className="reservation-detail">
-            <div className="reservation">
-              <div>
-                <strong>{pickup.quantity} meals reserved</strong>
-                <p className="muted">
-                  Pickup {pickup.id.slice(0, 8)}
-                </p>
-                <span
-                  className={`pickup-status-badge status-${pickup.status.toLowerCase()}`}
-                  role="status"
-                  aria-live="polite"
-                >
-                  {pickup.status}
-                </span>
-              </div>
-              <div className="code-box">
-                <span>Delivery code</span>
-                <strong>{pickup.code}</strong>
-              </div>
-            </div>
-            <PickupTimeline
-              api={api}
-              pickupId={pickup.id}
-              shelterId={profile.id}
-              refreshKey={`${pickup.status}:${pickup.version}`}
-            />
-          </article>
-        ))}
-      </div>
-
-      <div className="card">
-        <div className="section-head">
-          <div>
-            <h2>Open surplus feed</h2>
-            <p className="muted">
-              Sorted by soonest cutoff, then distance from {profile.name}.
-            </p>
+        {error && (
+          <div className="alert alert-error" role="alert">
+            {error}
           </div>
-        </div>
-
-        {notice && <div className="alert alert-ok">{notice}</div>}
-        {error && <div className="alert alert-error">{error}</div>}
-        {loading && <p className="muted">Loading open listings…</p>}
+        )}
+        {loading && listings.length === 0 && (
+          <p className="muted" role="status">
+            Loading open listings…
+          </p>
+        )}
+        {loading && listings.length > 0 && (
+          <p className="muted" role="status">
+            Refreshing open listings…
+          </p>
+        )}
         {!loading && !error && listings.length === 0 && (
           <div className="empty">
             No open surplus listings yet. Post one from the Caterer tab.
@@ -248,6 +229,9 @@ export function ShelterFeed({
         const conflict = feedback?.listingId === item.id ? feedback : null;
         const isClaiming = claimingId === item.id;
         const qty = quantities[item.id] ?? "";
+        const isStockConflict =
+          conflict?.code === "INSUFFICIENT_STOCK" &&
+          typeof conflict.remaining === "number";
 
         return (
           <article key={item.id} className="card listing-card">
@@ -263,16 +247,18 @@ export function ShelterFeed({
             </div>
 
             <div className="badges">
-              <span className="pill pill-safe">Sealed</span>
-              <span className="pill pill-safe">Veg</span>
               <span className="pill pill-cutoff">{formatCutoff(item.pickupBy)}</span>
               {typeof item.distanceKm === "number" && (
-                <span className="pill pill-muted">{item.distanceKm.toFixed(1)} km</span>
+                <span className="pill pill-muted">
+                  {item.distanceKm.toFixed(1)} km away
+                </span>
               )}
+              {item.sealed && <span className="pill pill-safe">Sealed</span>}
+              {item.veg && <span className="pill pill-safe">Veg</span>}
             </div>
 
             <p className="address">{item.address}</p>
-            {item.gateNote && <p className="muted">Note: {item.gateNote}</p>}
+            {item.gateNote && <p className="muted gate-note">{item.gateNote}</p>}
 
             <form className="claim-row" onSubmit={(e) => void handleClaim(e, item)}>
               <label className="field">
@@ -280,7 +266,6 @@ export function ShelterFeed({
                 <input
                   type="number"
                   min={1}
-                  max={item.remaining}
                   step={1}
                   inputMode="numeric"
                   placeholder={`Max ${item.remaining}`}
@@ -301,19 +286,95 @@ export function ShelterFeed({
             </form>
 
             {conflict && (
-              <div className="alert alert-error" role="alert">
-                <strong>{conflict.code}</strong> — {conflict.message}
+              <div className="conflict-card" role="alert">
+                <div className="conflict-head">
+                  <span className="pill pill-danger">{conflict.code}</span>
+                </div>
+                <p className="conflict-title">{conflict.message}</p>
                 {typeof conflict.remaining === "number" && (
-                  <span className="conflict-meta">
+                  <p className="conflict-detail">
                     Remaining: {conflict.remaining} · Requested: {conflict.requested}
                     {conflict.status ? ` · Listing: ${conflict.status}` : ""}
-                  </span>
+                  </p>
+                )}
+                {isStockConflict && conflict.remaining! > 0 && (
+                  <button
+                    type="button"
+                    className="btn-secondary conflict-action"
+                    onClick={() => {
+                      setQuantities((prev) => ({
+                        ...prev,
+                        [item.id]: String(conflict.remaining),
+                      }));
+                      setFeedback(null);
+                    }}
+                  >
+                    Reserve {conflict.remaining} instead
+                  </button>
                 )}
               </div>
             )}
           </article>
         );
       })}
+
+      <div className="card stack reservations-card">
+        <div className="section-head">
+          <div>
+            <h2>My reservations</h2>
+            <p className="muted">
+              Reserved meals for {profile.name}, with delivery codes and live
+              pickup status.
+            </p>
+          </div>
+        </div>
+
+        {pickupError && (
+          <div className="alert alert-error" role="alert">
+            {pickupError}
+          </div>
+        )}
+        {pickupsLoading && (
+          <p className="muted" role="status">
+            Loading reservations…
+          </p>
+        )}
+        {!pickupsLoading && !pickupError && myPickups.length === 0 && (
+          <div className="empty">
+            No reservations yet. Claim a quantity from an open listing above.
+          </div>
+        )}
+        {myPickups.map((pickup) => (
+          <article key={pickup.id} className="reservation-detail">
+            <div className="reservation">
+              <div className="reservation-main">
+                <h3 className="reservation-title">
+                  <strong className="numeral">{pickup.quantity}</strong> meals
+                  reserved
+                </h3>
+                <p className="muted">
+                  Pickup #{pickup.id.slice(0, 8)}
+                </p>
+                <span
+                  className={`pickup-status-badge status-${pickup.status.toLowerCase()}`}
+                >
+                  {pickup.status}
+                </span>
+              </div>
+              <div className="code-box">
+                <span>Delivery code</span>
+                <strong>{pickup.code}</strong>
+              </div>
+            </div>
+            <PickupTimeline
+              api={api}
+              pickupId={pickup.id}
+              shelterId={profile.id}
+              refreshKey={`${pickup.status}:${pickup.version}`}
+            />
+          </article>
+        ))}
+      </div>
     </section>
   );
 }
