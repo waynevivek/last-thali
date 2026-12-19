@@ -333,12 +333,21 @@ export function VolunteerView({
           {brief && (
             <div className="brief-box">
               <span className="pill pill-muted">
-                {brief.cached ? "Cached fallback brief" : "Live AI brief"}
+                {brief.cached ? "Cached fallback" : "Live · Kajal"}
               </span>
-              <p className="brief-text">{brief.text}</p>
-              {!brief.cached && (
-                <audio controls preload="none" src={brief.audioUrl} />
+              {brief.audioUrl?.trim() && (
+                <audio
+                  controls
+                  preload="none"
+                  src={brief.audioUrl.trim()}
+                  aria-label={
+                    brief.cached
+                      ? "Cached pickup brief audio"
+                      : "Kajal pickup brief audio"
+                  }
+                />
               )}
+              <p className="brief-text">{brief.text}</p>
             </div>
           )}
 

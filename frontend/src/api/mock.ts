@@ -73,7 +73,7 @@ function buildTemplateBriefText(pickup: { quantity: number }, listing: Listing |
   const cutoff = listing?.pickupBy ? ` Cutoff ${listing.pickupBy}.` : "";
   return (
     `Aapko ${pickup.quantity} sealed veg meals ${address} se lene hain.${gate}\n` +
-    `Sealed boxes check karo aur shelter par 4-digit code se handoff confirm karo.${cutoff}`
+    `Sealed veg aur prepared-time checklist check karo; shelter par 4-digit code se handoff confirm karo.${cutoff}`
   );
 }
 

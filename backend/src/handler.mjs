@@ -1,10 +1,14 @@
 import { createApp } from "./app.mjs";
+import { createAwsBriefWriter } from "./briefAws.mjs";
 import { createDynamoStore } from "./store.mjs";
 import { createVoiceRuntime } from "./voiceRuntime.mjs";
 
+const briefWriter = createAwsBriefWriter();
 const app = createApp({
   store: createDynamoStore(),
   ...createVoiceRuntime(),
+  briefWriter,
+  fallbackAudioUrl: briefWriter.fallbackAudioUrl,
 });
 
 function parseBody(event) {

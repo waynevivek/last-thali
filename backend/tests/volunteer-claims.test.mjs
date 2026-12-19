@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createApp } from "../src/app.mjs";
+import { createAwsBriefWriter } from "../src/briefAws.mjs";
 
 function createInMemoryStore() {
   const listings = new Map();
@@ -376,6 +377,94 @@ describe("LastThali volunteer claim race (Ticket #4)", () => {
     assert.equal("code" in received.pickup, false);
     assert.equal(JSON.stringify(received.pickup).includes(CODE), false);
     assert.equal(received.listing.address, "Royal Orchid Lawn, Gate 2, Rohini");
+  });
+
+  it("returns a cached 200 brief on Bedrock, Polly, S3, or bucket configuration errors", async () => {
+    for (const failingService of ["bedrock", "polly", "s3", "bucket"]) {
+      const briefWriter = createAwsBriefWriter({
+        bucket: failingService === "bucket" ? "" : "last-thali-audio",
+        bedrockClient: {
+          async send() {
+            if (failingService === "bedrock") {
+              throw new Error("Bedrock access denied");
+            }
+            return {
+              output: {
+                message: {
+                  content: [
+                    {
+                      text:
+                        "Gate 2 par aaiye; cutoff 18:45 hai.\n" +
+                        "Sealed veg boxes check karein aur code confirm karein.",
+                    },
+                  ],
+                },
+              },
+            };
+          },
+        },
+        pollyClient: {
+          async send() {
+            if (failingService === "polly") {
+              throw new Error("Polly unavailable");
+            }
+            return { AudioStream: Buffer.from("mp3") };
+          },
+        },
+        s3Client: {
+          async send() {
+            if (failingService === "s3") throw new Error("S3 unavailable");
+            return {};
+          },
+        },
+        signGetObjectUrl: async (_client, command) =>
+          `https://audio.example/${command.input.Key}`,
+      });
+      const { app } = makeApp({
+        briefWriter,
+        fallbackAudioUrl: briefWriter.fallbackAudioUrl,
+      });
+      const { pickup } = await seedPickup(app);
+
+      const response = await postVolunteerClaim(app, pickup.id, PRIYA);
+
+      assert.equal(response.status, 200, `${failingService} failure must not lose a claim`);
+      assert.equal(response.body.brief.cached, true);
+      assert.match(response.body.brief.audioUrl, /pickup-brief-fallback\.mp3$/);
+      assert.match(response.body.brief.text, /sealed veg meals/);
+    }
+  });
+
+  it("returns a cached brief at the default 4-second cap and aborts the live writer", async () => {
+    let writerTimer;
+    let wasAborted = false;
+    const { app } = makeApp({
+      briefWriter: ({ signal }) =>
+        new Promise((resolve) => {
+          signal.addEventListener("abort", () => {
+            wasAborted = true;
+          });
+          writerTimer = setTimeout(
+            () =>
+              resolve({
+                text: "A late brief.\nToo late to use.",
+                audioUrl: "https://audio.example/late.mp3",
+              }),
+            10_000
+          );
+        }),
+    });
+    const { pickup } = await seedPickup(app);
+    const startedAt = Date.now();
+
+    const response = await postVolunteerClaim(app, pickup.id, PRIYA);
+    const elapsed = Date.now() - startedAt;
+    clearTimeout(writerTimer);
+
+    assert.equal(response.status, 200);
+    assert.equal(response.body.brief.cached, true);
+    assert.equal(wasAborted, true);
+    assert.ok(elapsed < 4_800, `expected the 4s cap, took ${elapsed}ms`);
   });
 
   it("never leaks code in GET /pickups volunteer-scoped responses", async () => {
