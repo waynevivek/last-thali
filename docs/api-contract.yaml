@@ -13,6 +13,8 @@ info:
     - Deterministic code + DynamoDB conditional writes enforce cutoffs, stock reservation,
       volunteer claim races, reopen cleanup (REMOVE volunteerId, eta), and 4-digit delivery codes.
     - Never expose the 4-digit delivery code in volunteer-facing responses.
+    - Volunteer-facing pickup shapes also omit shelterId; production code lookup must be
+      gated by an authenticated shelter identity (Cognito), not a caller-supplied query value.
 servers:
   - url: https://{apiId}.execute-api.ap-south-1.amazonaws.com
     variables:
@@ -130,10 +132,11 @@ paths:
     post:
       summary: Shelter reserves meals atomically from a listing
       description: >
-        DynamoDB UpdateItem condition:
+        DynamoDB TransactWriteItems contains the conditional listing update, a conditional
+        pickup Put, and the SHELTER_CLAIMED event Put:
         remaining >= :qty AND #status = :open AND pickupBy > :now.
-        On success, creates a Pickups item (status ShelterClaimed, 4-digit code)
-        and appends a SHELTER_CLAIMED event.
+        All three writes commit or roll back together. On success, creates a Pickups item
+        (status ShelterClaimed, 4-digit code) and appends a SHELTER_CLAIMED event.
       operationId: claimListingStock
       parameters:
         - $ref: '#/components/parameters/ResourceId'
@@ -168,8 +171,9 @@ paths:
       summary: List pickups for shelter/volunteer views and tab refresh restore
       description: >
         Demo-profile scoping (Cognito deferred): delivery `code` is returned ONLY when
-        `shelterId` matches the pickup's owning shelter. Volunteer and unscoped responses
-        omit `code`.
+        `shelterId` matches the pickup's owning shelter. This query parameter is not
+        authorization; production must derive shelter identity from Cognito. Volunteer
+        and unscoped responses omit both `code` and `shelterId`.
       operationId: listPickups
       parameters:
         - name: listingId
@@ -190,7 +194,7 @@ paths:
             $ref: '#/components/schemas/PickupStatus'
       responses:
         '200':
-          description: Matching pickups (with `code` stripped unless scoped to owning shelter).
+          description: Matching pickups; only demo shelter-scoped rows include `code` and `shelterId`.
           content:
             application/json:
               schema:
@@ -208,8 +212,9 @@ paths:
     get:
       summary: Fetch one pickup and its chronological Events timeline
       description: >
-        Pass `shelterId` matching the owning shelter to include `code`.
-        Otherwise `code` is omitted.
+        In the demo, pass `shelterId` matching the owning shelter to include `code` and
+        `shelterId`. Production must use Cognito identity for this lookup. Volunteer and
+        unscoped responses omit both `code` and `shelterId`.
       operationId: getPickup
       parameters:
         - $ref: '#/components/parameters/ResourceId'
@@ -245,7 +250,8 @@ paths:
     post:
       summary: Volunteer atomic claim race
       description: >
-        DynamoDB UpdateItem condition:
+        DynamoDB TransactWriteItems contains the conditional pickup Update and the
+        VOLUNTEER_CLAIMED event Put. The update condition is:
         attribute_not_exists(volunteerId) AND #status IN (:shelterClaimed, :reopened).
         On win, sets volunteerId, volunteerName, eta, status=Assigned, increments version,
         appends VOLUNTEER_CLAIMED event, and generates Hinglish brief (Bedrock + Polly Kajal neural)
@@ -284,7 +290,8 @@ paths:
     post:
       summary: Volunteer drops an active pickup so it reopens for re-claim
       description: >
-        DynamoDB UpdateItem condition:
+        DynamoDB TransactWriteItems contains the conditional pickup Update and the
+        DROPPED event Put. The update condition is:
         volunteerId = :volunteerId AND #status IN (:assigned, :enRoute).
         MUST execute `REMOVE volunteerId, volunteerName, eta` and `SET #status = :reopened, version = version + :one`
         so future claims pass `attribute_not_exists(volunteerId)`.
@@ -605,7 +612,7 @@ components:
 
     BasePickup:
       type: object
-      required: [id, listingId, shelterId, shelterName, quantity, status, version, createdAt, updatedAt]
+      required: [id, listingId, shelterName, quantity, status, version, createdAt, updatedAt]
       properties:
         id:
           type: string
@@ -638,13 +645,17 @@ components:
     VolunteerPickup:
       allOf:
         - $ref: '#/components/schemas/BasePickup'
-      description: Volunteer-facing pickup shape. MUST NOT contain `code`.
+        - not:
+            required: [shelterId]
+        - not:
+            required: [code]
+      description: Volunteer-facing pickup shape. MUST NOT contain `code` or `shelterId`.
 
     ShelterPickup:
       allOf:
         - $ref: '#/components/schemas/BasePickup'
         - type: object
-          required: [code]
+          required: [shelterId, code]
           properties:
             code:
               type: string
@@ -703,11 +714,11 @@ components:
         text:
           type: string
         audioUrl:
-          type: string
+          type: [string, 'null']
           format: uri
         cached:
           type: boolean
-          description: True when Bedrock/Polly exceeded 4s or errored and deterministic template + cached S3 MP3 was returned.
+          description: True when Bedrock/Polly exceeded 4s or errored and the deterministic template was returned; audioUrl may be null if S3 signing failed.
 
     VolunteerClaimResponse:
       type: object

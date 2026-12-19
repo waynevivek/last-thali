@@ -26,13 +26,15 @@ function createInMemoryStore() {
     async listListingsByStatus(status) {
       return [...listings.values()].filter((item) => item.status === status);
     },
-    async reserveListingStock({ id, quantity }) {
+    async reserveListingStock({ id, quantity, pickup, event }) {
       const listing = listings.get(id);
       if (!listing) return { ok: false, reason: "NOT_FOUND" };
       if (listing.remaining < quantity) {
         return { ok: false, reason: "INSUFFICIENT_STOCK", listing: structuredClone(listing) };
       }
       listing.remaining -= quantity;
+      pickups.set(pickup.id, structuredClone(pickup));
+      events.push(structuredClone(event));
       return { ok: true, listing: structuredClone(listing) };
     },
     async putPickup(item) {
@@ -50,7 +52,7 @@ function createInMemoryStore() {
         .filter((item) => !status || item.status === status)
         .map((item) => structuredClone(item));
     },
-    async claimPickup({ id, volunteerId, volunteerName, eta, now }) {
+    async claimPickup({ id, volunteerId, volunteerName, eta, now, event }) {
       const pickup = pickups.get(id);
       if (!pickup) return { ok: false, reason: "NOT_FOUND" };
       if (pickup.status !== "ShelterClaimed") {
@@ -62,6 +64,7 @@ function createInMemoryStore() {
       pickup.status = "Assigned";
       pickup.version += 1;
       pickup.updatedAt = now;
+      events.push(structuredClone(event));
       return { ok: true, pickup: structuredClone(pickup) };
     },
     async putEvent(event) {
@@ -185,6 +188,7 @@ describe("pickup handoff and impact (Issue #7)", () => {
     assert.equal(enRoute.status, 200);
     assert.equal(enRoute.body.pickup.status, "EnRoute");
     assert.equal("code" in enRoute.body.pickup, false);
+    assert.equal("shelterId" in enRoute.body.pickup, false);
 
     const duplicate = await postStatus(app, pickup.id, "EnRoute");
     assert.equal(duplicate.status, 409);
@@ -228,6 +232,7 @@ describe("pickup handoff and impact (Issue #7)", () => {
     assert.equal(delivered.status, 200);
     assert.equal(delivered.body.pickup.status, "Delivered");
     assert.equal("code" in delivered.body.pickup, false);
+    assert.equal("shelterId" in delivered.body.pickup, false);
     assert.equal(JSON.stringify(delivered.body).includes(CODE), false);
     assert.equal(store.events.filter((event) => event.type === "DELIVERED").length, 1);
 

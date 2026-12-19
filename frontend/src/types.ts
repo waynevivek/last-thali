@@ -70,7 +70,6 @@ export interface ShelterClaimRequest {
 export interface BasePickup {
   id: string;
   listingId: string;
-  shelterId: string;
   shelterName: string;
   quantity: number;
   volunteerId?: string | null;
@@ -83,11 +82,12 @@ export interface BasePickup {
 }
 
 export interface ShelterPickup extends BasePickup {
+  shelterId: string;
   code: string;
 }
 
 /** Volunteer-facing pickup shape: never carries the 4-digit delivery code. */
-export type VolunteerPickup = Omit<BasePickup, "code">;
+export type VolunteerPickup = Omit<BasePickup, "code" | "shelterId">;
 
 export type Pickup = ShelterPickup | VolunteerPickup;
 
@@ -148,7 +148,7 @@ export interface PickupDetailResponse {
 
 export interface PickupBrief {
   text: string;
-  audioUrl?: string;
+  audioUrl?: string | null;
   cached: boolean;
 }
 

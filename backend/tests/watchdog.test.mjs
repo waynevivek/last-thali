@@ -136,7 +136,7 @@ function createInMemoryStore() {
 
     // Mirrors DynamoDB claim condition:
     // attribute_not_exists(volunteerId) AND status IN (ShelterClaimed, Reopened).
-    async claimPickup({ id, volunteerId, volunteerName, eta, now }) {
+    async claimPickup({ id, volunteerId, volunteerName, eta, now, event }) {
       const pickup = pickups.get(id);
       if (!pickup) return { ok: false, reason: "NOT_FOUND" };
       const claimable =
@@ -156,6 +156,7 @@ function createInMemoryStore() {
       pickup.status = "Assigned";
       pickup.version = (pickup.version ?? 1) + 1;
       pickup.updatedAt = now;
+      events.push(structuredClone(event));
       return { ok: true, pickup: structuredClone(pickup) };
     },
   };

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createApiClient } from "./api/client";
 import { CatererView } from "./components/CatererView";
 import { ImpactStrip } from "./components/ImpactStrip";
@@ -26,8 +26,11 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [impact, setImpact] = useState<ImpactStats | null>(null);
   const [impactError, setImpactError] = useState<string | null>(null);
+  const feedInFlightRef = useRef(false);
 
   const refreshFeed = useCallback(async () => {
+    if (feedInFlightRef.current) return;
+    feedInFlightRef.current = true;
     setLoading(true);
     setError(null);
     try {
@@ -41,6 +44,7 @@ export function App() {
       setError(err instanceof Error ? err.message : "Failed to load listings.");
     } finally {
       setLoading(false);
+      feedInFlightRef.current = false;
     }
   }, [api, profile.lat, profile.lng]);
 
@@ -56,6 +60,31 @@ export function App() {
   useEffect(() => {
     void refreshFeed();
   }, [refreshFeed]);
+
+  useEffect(() => {
+    if (api.mode !== "live") return;
+    let inFlight = false;
+    const refreshLiveFeed = async () => {
+      if (inFlight || document.visibilityState === "hidden") return;
+      inFlight = true;
+      try {
+        await refreshFeed();
+      } finally {
+        inFlight = false;
+      }
+    };
+    const interval = window.setInterval(() => void refreshLiveFeed(), 5000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") void refreshLiveFeed();
+    };
+    window.addEventListener("focus", refreshLiveFeed);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("focus", refreshLiveFeed);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [api.mode, refreshFeed]);
 
   useEffect(() => {
     void refreshImpact();
@@ -144,6 +173,7 @@ export function App() {
       <main className="main">
         {profile.role === "caterer" && (
           <CatererView
+            key={profile.id}
             api={api}
             profile={profile}
             onCreated={() => void refreshFeed()}

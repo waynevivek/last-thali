@@ -33,8 +33,6 @@ const PICKUPS_KEY = "last-thali:mock-pickups";
 const EVENTS_KEY = "last-thali:mock-events";
 const VOICE_JOBS_KEY = "last-thali:mock-voice-jobs";
 const EARTH_RADIUS_KM = 6371;
-const FALLBACK_BRIEF_AUDIO_URL =
-  "https://last-thali-audio.s3.ap-south-1.amazonaws.com/briefs/pickup-brief-fallback.mp3";
 const MEDIA_FORMATS = new Set<MediaFormat>(["webm", "mp4", "wav", "ogg"]);
 const MAX_VOICE_AUDIO_BYTES = 4 * 1024 * 1024;
 const STATUS_EVENT_BY_TARGET = {
@@ -196,7 +194,7 @@ function writeEvents(storage: StorageLike, events: MockEvent[]): void {
 }
 
 function stripCode(pickup: ShelterPickup): VolunteerPickup {
-  const { code: _code, ...rest } = pickup;
+  const { code: _code, shelterId: _shelterId, ...rest } = pickup;
   return rest;
 }
 
@@ -471,7 +469,7 @@ export function createMockApi({
         readListings(storage).find((item) => item.id === pickup.listingId) ?? null;
       const brief = {
         text: buildTemplateBriefText(pickup, listing),
-        audioUrl: FALLBACK_BRIEF_AUDIO_URL,
+        audioUrl: null,
         cached: true,
       };
 

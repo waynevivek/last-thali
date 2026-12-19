@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { DEMO_PROFILES } from "../profiles";
 import type { LastThaliApi, VoiceJobResponse } from "../types";
 import { CatererView } from "./CatererView";
@@ -78,6 +85,7 @@ describe("CatererView voice fallback UI (Ticket #8)", () => {
     cleanup();
     vi.useRealTimers();
     vi.clearAllMocks();
+    sessionStorage.clear();
   });
 
   it("shows sample note at 20s, tags it Sample demo draft, keeps checklist gating, and times out at 35s", async () => {
@@ -166,5 +174,68 @@ describe("CatererView voice fallback UI (Ticket #8)", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Type manually" }));
     expect(screen.queryByText(/timed out after 35s/i)).toBeNull();
     expect(screen.getByLabelText(/Food description/i)).toBeTruthy();
+  });
+
+  it("persists and restores caterer fields, safety checks, and listing source by profile", async () => {
+    const profile = DEMO_PROFILES[0];
+    const key = `last-thali:caterer-draft:${profile.id}`;
+    const api = makeApi();
+    const first = render(
+      <CatererView api={api} profile={profile} onCreated={vi.fn()} />
+    );
+    fireEvent.click(screen.getByRole("tab", { name: "Type manually" }));
+    fireEvent.change(screen.getByLabelText(/Food description/i), {
+      target: { value: "Fresh dal thalis" },
+    });
+    fireEvent.change(screen.getByLabelText(/Meals available/i), {
+      target: { value: "42" },
+    });
+    fireEvent.click(screen.getByLabelText(/sealed containers/i));
+    fireEvent.click(screen.getByLabelText(/vegetarian food confirmed/i));
+
+    const stored = JSON.parse(sessionStorage.getItem(key) ?? "null");
+    expect(stored.fields.foodType).toBe("Fresh dal thalis");
+    expect(stored.fields.quantity).toBe("42");
+    expect(stored.checklist).toEqual({ sealed: true, veg: true });
+    expect(stored.listingSource).toBe("manual");
+
+    first.unmount();
+    render(<CatererView api={api} profile={profile} onCreated={vi.fn()} />);
+    expect(screen.getByText("Restored draft")).toBeTruthy();
+    expect((screen.getByLabelText(/Food description/i) as HTMLInputElement).value).toBe(
+      "Fresh dal thalis"
+    );
+    expect((screen.getByLabelText(/Meals available/i) as HTMLInputElement).value).toBe(
+      "42"
+    );
+    expect((screen.getByLabelText(/sealed containers/i) as HTMLInputElement).checked).toBe(
+      true
+    );
+    expect((screen.getByLabelText(/vegetarian food confirmed/i) as HTMLInputElement).checked).toBe(
+      true
+    );
+  });
+
+  it("blocks synchronous duplicate listing submissions", async () => {
+    const api = makeApi();
+    api.createListing = vi.fn(async (request) => ({
+      id: "listing-created",
+      ...request,
+      remaining: request.quantity,
+      status: "open",
+      createdAt: new Date().toISOString(),
+    }));
+    const profile = DEMO_PROFILES[0];
+    const { container } = render(
+      <CatererView api={api} profile={profile} onCreated={vi.fn()} />
+    );
+    fireEvent.click(screen.getByLabelText(/sealed containers/i));
+    fireEvent.click(screen.getByLabelText(/vegetarian food confirmed/i));
+    const form = container.querySelector("form");
+    expect(form).toBeTruthy();
+    fireEvent.submit(form!);
+    fireEvent.submit(form!);
+
+    await waitFor(() => expect(api.createListing).toHaveBeenCalledTimes(1));
   });
 });

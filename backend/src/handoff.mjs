@@ -11,7 +11,7 @@ function json(status, body) {
 }
 
 function stripCode(pickup) {
-  const { code: _code, ...rest } = pickup;
+  const { code: _code, shelterId: _shelterId, ...rest } = pickup;
   return rest;
 }
 

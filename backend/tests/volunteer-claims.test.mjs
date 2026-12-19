@@ -29,7 +29,7 @@ function createInMemoryStore() {
         .map((item) => structuredClone(item));
     },
 
-    async reserveListingStock({ id, quantity, now }) {
+    async reserveListingStock({ id, quantity, now, pickup, event }) {
       const listing = listings.get(id);
       if (!listing) return { ok: false, reason: "NOT_FOUND" };
       const expired =
@@ -50,6 +50,8 @@ function createInMemoryStore() {
       }
       listing.remaining -= quantity;
       if (listing.remaining === 0) listing.status = "claimed";
+      pickups.set(pickup.id, structuredClone(pickup));
+      events.push(structuredClone(event));
       return { ok: true, listing: structuredClone(listing) };
     },
 
@@ -69,7 +71,7 @@ function createInMemoryStore() {
 
     // Mirrors DynamoDB's conditional UpdateItem:
     // attribute_not_exists(volunteerId) AND #status IN (:shelterClaimed, :reopened).
-    async claimPickup({ id, volunteerId, volunteerName, eta, now }) {
+    async claimPickup({ id, volunteerId, volunteerName, eta, now, event }) {
       const pickup = pickups.get(id);
       if (!pickup) return { ok: false, reason: "NOT_FOUND" };
 
@@ -92,6 +94,7 @@ function createInMemoryStore() {
       pickup.status = "Assigned";
       pickup.version = (pickup.version ?? 1) + 1;
       pickup.updatedAt = now;
+      events.push(structuredClone(event));
       return { ok: true, pickup: structuredClone(pickup) };
     },
 
@@ -196,10 +199,11 @@ describe("LastThali volunteer claim race (Ticket #4)", () => {
     assert.equal(res.body.pickup.version, 2);
     assert.equal(res.body.pickup.updatedAt, NOW);
     assert.equal("code" in res.body.pickup, false);
+    assert.equal("shelterId" in res.body.pickup, false);
     assert.equal(JSON.stringify(res.body.pickup).includes(CODE), false);
 
     assert.equal(res.body.brief.cached, true);
-    assert.match(res.body.brief.audioUrl, /pickup-brief-fallback\.mp3$/);
+    assert.equal(res.body.brief.audioUrl, null);
     assert.match(res.body.brief.text, /30 sealed veg meals/);
     assert.match(res.body.brief.text, /Royal Orchid Lawn/);
     assert.match(res.body.brief.text, /Ask for Ramesh/);
@@ -328,7 +332,7 @@ describe("LastThali volunteer claim race (Ticket #4)", () => {
     const errorRes = await postVolunteerClaim(throwing.app, s1.pickup.id, PRIYA);
     assert.equal(errorRes.status, 200);
     assert.equal(errorRes.body.brief.cached, true);
-    assert.match(errorRes.body.brief.audioUrl, /pickup-brief-fallback\.mp3$/);
+    assert.equal(errorRes.body.brief.audioUrl, null);
 
     // Slow writer that never resolves: must return inside the cap.
     const slow = makeApp({
@@ -351,6 +355,25 @@ describe("LastThali volunteer claim race (Ticket #4)", () => {
     const s3 = await seedPickup(empty.app);
     const emptyRes = await postVolunteerClaim(empty.app, s3.pickup.id, PRIYA);
     assert.equal(emptyRes.body.brief.cached, true);
+  });
+
+  it("returns a typed fallback brief with a null audio URL when fallback signing fails", async () => {
+    const { app } = makeApp({
+      briefWriter: async () => {
+        throw new Error("Bedrock unavailable");
+      },
+      fallbackAudioUrl: async () => {
+        throw new Error("S3 signing unavailable");
+      },
+    });
+    const { pickup } = await seedPickup(app);
+
+    const response = await postVolunteerClaim(app, pickup.id, PRIYA);
+
+    assert.equal(response.status, 200);
+    assert.equal(response.body.brief.cached, true);
+    assert.equal(response.body.brief.audioUrl, null);
+    assert.match(response.body.brief.text, /sealed veg meals/);
   });
 
   it("uses live brief output when the writer succeeds and never hands it the code", async () => {
@@ -430,7 +453,11 @@ describe("LastThali volunteer claim race (Ticket #4)", () => {
 
       assert.equal(response.status, 200, `${failingService} failure must not lose a claim`);
       assert.equal(response.body.brief.cached, true);
-      assert.match(response.body.brief.audioUrl, /pickup-brief-fallback\.mp3$/);
+      if (failingService === "bucket") {
+        assert.equal(response.body.brief.audioUrl, null);
+      } else {
+        assert.match(response.body.brief.audioUrl, /pickup-brief-fallback\.mp3$/);
+      }
       assert.match(response.body.brief.text, /sealed veg meals/);
     }
   });
@@ -481,6 +508,7 @@ describe("LastThali volunteer claim race (Ticket #4)", () => {
       assert.equal(res.status, 200);
       assert.equal(res.body.pickups.length, 1);
       assert.equal("code" in res.body.pickups[0], false);
+      assert.equal("shelterId" in res.body.pickups[0], false);
       assert.equal(JSON.stringify(res.body).includes(CODE), false);
     }
   });

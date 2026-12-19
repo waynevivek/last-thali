@@ -19,6 +19,30 @@ function memoryStorage(): StorageLike {
 describe("ShelterFeed handoff status (Issue #7)", () => {
   afterEach(() => cleanup());
 
+  it("waits for the first reservations response before showing the empty state", async () => {
+    const api = createMockApi({ storage: memoryStorage() });
+    let resolvePickups!: (items: Awaited<ReturnType<typeof api.listPickups>>) => void;
+    api.listPickups = () =>
+      new Promise((resolve) => {
+        resolvePickups = resolve;
+      });
+    render(
+      <ShelterFeed
+        api={api}
+        profile={DEMO_PROFILES.find((profile) => profile.id === "shelter-asha")!}
+        listings={[]}
+        loading={false}
+        error={null}
+        onRefresh={() => undefined}
+        onClaimed={() => undefined}
+      />
+    );
+
+    expect(screen.queryByText(/No reservations yet/i)).toBeNull();
+    resolvePickups([]);
+    expect(await screen.findByText(/No reservations yet/i)).toBeTruthy();
+  });
+
   it("shows the owning shelter’s code and refreshes the live pickup status", async () => {
     let codeIndex = 0;
     let idIndex = 0;

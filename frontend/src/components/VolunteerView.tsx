@@ -13,6 +13,29 @@ import { PickupTimeline } from "./PickupTimeline";
 const ACTIVE_STATUSES: PickupStatus[] = ["Assigned", "EnRoute", "PickedUp"];
 const CLAIMABLE_STATUSES: PickupStatus[] = ["ShelterClaimed", "Reopened"];
 
+function briefStorageKey(pickupId: string): string {
+  return `last-thali:volunteer-brief:${pickupId}`;
+}
+
+function readStoredBrief(pickupId: string): PickupBrief | null {
+  try {
+    const saved = sessionStorage.getItem(briefStorageKey(pickupId));
+    if (!saved) return null;
+    const brief = JSON.parse(saved) as PickupBrief;
+    return typeof brief.text === "string" ? brief : null;
+  } catch {
+    return null;
+  }
+}
+
+function storeBrief(pickupId: string, brief: PickupBrief): void {
+  try {
+    sessionStorage.setItem(briefStorageKey(pickupId), JSON.stringify(brief));
+  } catch {
+    // Brief playback is best-effort; the current view still renders its text.
+  }
+}
+
 function pad(n: number): string {
   return String(n).padStart(2, "0");
 }
@@ -56,6 +79,7 @@ export function VolunteerView({
   const [claimable, setClaimable] = useState<VolunteerPickup[]>([]);
   const [myPickup, setMyPickup] = useState<VolunteerPickup | null>(null);
   const [brief, setBrief] = useState<PickupBrief | null>(null);
+  const [audioUnavailable, setAudioUnavailable] = useState(false);
   const [etaInput, setEtaInput] = useState(defaultEtaInput);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -82,7 +106,10 @@ export function VolunteerView({
       const activeMine = mine.filter((p) =>
         ACTIVE_STATUSES.includes(p.status)
       ) as VolunteerPickup[];
-      setMyPickup(activeMine[0] ?? null);
+      const activePickup = activeMine[0] ?? null;
+      setMyPickup(activePickup);
+      setBrief(activePickup ? readStoredBrief(activePickup.id) : null);
+      setAudioUnavailable(false);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Could not load pickups."
@@ -129,6 +156,8 @@ export function VolunteerView({
       });
       setMyPickup(res.pickup);
       setBrief(res.brief);
+      storeBrief(pickup.id, res.brief);
+      setAudioUnavailable(false);
       setClaimable((prev) => prev.filter((p) => p.id !== pickup.id));
       setNotice(
         `You won the pickup! ${
@@ -173,6 +202,7 @@ export function VolunteerView({
       await api.dropPickup(myPickup.id, { volunteerId: profile.id });
       setMyPickup(null);
       setBrief(null);
+      setAudioUnavailable(false);
       setNotice(
         "Pickup dropped and reopened. The next volunteer will be nudged."
       );
@@ -200,7 +230,15 @@ export function VolunteerView({
       });
       setMyPickup(status === "Delivered" ? null : updated as VolunteerPickup);
       setDeliveryCode("");
-      if (status === "Delivered") setBrief(null);
+      if (status === "Delivered") {
+        setBrief(null);
+        setAudioUnavailable(false);
+        try {
+          sessionStorage.removeItem(briefStorageKey(myPickup.id));
+        } catch {
+          // Delivery confirmation does not depend on browser storage.
+        }
+      }
       setNotice(
         status === "Delivered"
           ? "Delivery confirmed. This pickup is now complete."
@@ -335,17 +373,23 @@ export function VolunteerView({
               <span className="pill pill-muted">
                 {brief.cached ? "Cached fallback" : "Live · Kajal"}
               </span>
-              {brief.audioUrl?.trim() && (
+              {brief.audioUrl?.trim() && !audioUnavailable && (
                 <audio
                   controls
                   preload="none"
                   src={brief.audioUrl.trim()}
+                  onError={() => setAudioUnavailable(true)}
                   aria-label={
                     brief.cached
                       ? "Cached pickup brief audio"
                       : "Kajal pickup brief audio"
                   }
                 />
+              )}
+              {(!brief.audioUrl?.trim() || audioUnavailable) && (
+                <p className="muted" role="status">
+                  Audio unavailable — use the text brief
+                </p>
               )}
               <p className="brief-text">{brief.text}</p>
             </div>

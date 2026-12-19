@@ -128,8 +128,8 @@ Resources:
   ApiFunction:
     Type: AWS::Serverless::Function
     Properties:
-      CodeUri: src/
-      Handler: handler.handler
+      CodeUri: .
+      Handler: src/handler.handler
       Timeout: 26
       Policies:
         - DynamoDBCrudPolicy:
@@ -138,6 +138,14 @@ Resources:
             TableName: !Ref PickupsTable
         - DynamoDBCrudPolicy:
             TableName: !Ref EventsTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:TransactWriteItems
+              Resource:
+                - !GetAtt ListingsTable.Arn
+                - !GetAtt PickupsTable.Arn
+                - !GetAtt EventsTable.Arn
         - S3CrudPolicy:
             BucketName: !Ref AudioBucket
         - Statement:
@@ -228,8 +236,8 @@ Resources:
   WatchdogFunction:
     Type: AWS::Serverless::Function
     Properties:
-      CodeUri: src/
-      Handler: watchdog.handler
+      CodeUri: .
+      Handler: src/watchdog.handler
       Timeout: 26
       Policies:
         - DynamoDBCrudPolicy:
@@ -238,6 +246,14 @@ Resources:
             TableName: !Ref PickupsTable
         - DynamoDBCrudPolicy:
             TableName: !Ref EventsTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:TransactWriteItems
+              Resource:
+                - !GetAtt ListingsTable.Arn
+                - !GetAtt PickupsTable.Arn
+                - !GetAtt EventsTable.Arn
 
   WatchdogScheduleRole:
     Type: AWS::IAM::Role

@@ -31,6 +31,7 @@ body {
   max-width: 560px;
   margin: 0 auto;
   padding: 16px 14px 48px;
+  padding-bottom: calc(48px + env(safe-area-inset-bottom));
 }
 
 .topbar {
@@ -174,7 +175,7 @@ body {
 }
 
 .profile-select select {
-  min-height: 42px;
+  min-height: 44px;
   padding: 0 10px;
   border-radius: 10px;
   border: 1px solid var(--border);
@@ -267,7 +268,7 @@ body {
   gap: 10px;
   font-size: 0.92rem;
   font-weight: 600;
-  min-height: 36px;
+  min-height: 44px;
   cursor: pointer;
 }
 
@@ -308,7 +309,7 @@ body {
 }
 
 .btn-secondary {
-  min-height: 38px;
+  min-height: 44px;
   background: var(--bg);
   color: var(--ink);
   border: 1px solid var(--border);
@@ -338,9 +339,14 @@ body {
   align-items: flex-start;
 }
 
+.listing-top > * {
+  min-width: 0;
+}
+
 .listing-top h3 {
   margin: 0;
   font-size: 1.05rem;
+  overflow-wrap: anywhere;
 }
 
 .meal-count {
@@ -625,6 +631,13 @@ body {
   margin: 6px 0 0;
   font-size: 0.9rem;
   font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.draft-restored {
+  color: var(--ink-muted);
+  font-size: 0.76rem;
+  font-weight: 500;
 }
 
 .footnote {

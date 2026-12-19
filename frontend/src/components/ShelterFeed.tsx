@@ -54,6 +54,7 @@ export function ShelterFeed({
   const [feedback, setFeedback] = useState<ClaimFeedback | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [myPickups, setMyPickups] = useState<ShelterPickup[]>([]);
+  const [pickupsLoading, setPickupsLoading] = useState(true);
   const [pickupError, setPickupError] = useState<string | null>(null);
 
   const loadPickups = useCallback(async () => {
@@ -65,6 +66,8 @@ export function ShelterFeed({
       setPickupError(
         err instanceof Error ? err.message : "Could not load your reservations."
       );
+    } finally {
+      setPickupsLoading(false);
     }
   }, [api, profile.id]);
 
@@ -185,7 +188,7 @@ export function ShelterFeed({
         </div>
 
         {pickupError && <div className="alert alert-error">{pickupError}</div>}
-        {!pickupError && myPickups.length === 0 && (
+        {!pickupError && !pickupsLoading && myPickups.length === 0 && (
           <div className="empty">
             No reservations yet. Claim a quantity from an open listing below.
           </div>

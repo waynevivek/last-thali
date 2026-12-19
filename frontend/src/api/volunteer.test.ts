@@ -90,10 +90,11 @@ describe("frontend mock volunteer claims (Ticket #4)", () => {
     expect(res.pickup.eta).toBe(ETA);
     expect(res.pickup.version).toBe(2);
     expect("code" in res.pickup).toBe(false);
+    expect("shelterId" in res.pickup).toBe(false);
     expect(JSON.stringify(res.pickup)).not.toContain(CODE);
 
     expect(res.brief.cached).toBe(true);
-    expect(res.brief.audioUrl).toMatch(/pickup-brief-fallback\.mp3$/);
+    expect(res.brief.audioUrl).toBeNull();
     expect(res.brief.text).toContain("30 sealed veg meals");
     expect(res.brief.text).toContain(listing.address);
     expect(res.brief.text).toContain("Ask for Ramesh");
@@ -108,10 +109,12 @@ describe("frontend mock volunteer claims (Ticket #4)", () => {
     expect(mine).toHaveLength(1);
     expect(mine[0].status).toBe("Assigned");
     expect("code" in mine[0]).toBe(false);
+    expect("shelterId" in mine[0]).toBe(false);
 
     const unscoped = await api.listPickups();
     expect(unscoped).toHaveLength(1);
     expect("code" in unscoped[0]).toBe(false);
+    expect("shelterId" in unscoped[0]).toBe(false);
     expect(JSON.stringify(unscoped)).not.toContain(CODE);
   });
 

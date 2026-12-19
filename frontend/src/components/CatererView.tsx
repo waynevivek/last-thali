@@ -42,6 +42,34 @@ interface DraftMeta {
   lng: number;
 }
 
+interface StoredCatererDraft {
+  fields: {
+    foodType: string;
+    quantity: string;
+    preparedAt: string;
+    pickupBy: string;
+    address: string;
+    gateNote: string;
+    mode: "voice" | "manual";
+  };
+  checklist: { sealed: boolean; veg: boolean };
+  listingSource: ListingSource;
+  draftMeta: DraftMeta | null;
+}
+
+function catererDraftKey(profileId: string): string {
+  return `last-thali:caterer-draft:${profileId}`;
+}
+
+function readCatererDraft(profileId: string): StoredCatererDraft | null {
+  try {
+    const saved = sessionStorage.getItem(catererDraftKey(profileId));
+    return saved ? (JSON.parse(saved) as StoredCatererDraft) : null;
+  } catch {
+    return null;
+  }
+}
+
 function toLocalInputValue(date: Date): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
@@ -82,28 +110,53 @@ interface CatererViewProps {
 
 export function CatererView({ api, profile, onCreated }: CatererViewProps) {
   const defaults = defaultTimes();
-  const [foodType, setFoodType] = useState("Veg wedding thalis (dal, paneer, roti, rice)");
-  const [quantity, setQuantity] = useState("80");
-  const [preparedAt, setPreparedAt] = useState(defaults.preparedAt);
-  const [pickupBy, setPickupBy] = useState(defaults.pickupBy);
-  const [address, setAddress] = useState(profile.address);
-  const [gateNote, setGateNote] = useState("Service Gate 2, ask for banquet supervisor");
-  const [sealed, setSealed] = useState(false);
-  const [veg, setVeg] = useState(false);
+  const [savedDraft] = useState(() => readCatererDraft(profile.id));
+  const [foodType, setFoodType] = useState(
+    savedDraft?.fields?.foodType ?? "Veg wedding thalis (dal, paneer, roti, rice)"
+  );
+  const [quantity, setQuantity] = useState(savedDraft?.fields?.quantity ?? "80");
+  const [preparedAt, setPreparedAt] = useState(
+    savedDraft?.fields?.preparedAt ?? defaults.preparedAt
+  );
+  const [pickupBy, setPickupBy] = useState(
+    savedDraft?.fields?.pickupBy ?? defaults.pickupBy
+  );
+  const [address, setAddress] = useState(savedDraft?.fields?.address ?? profile.address);
+  const [gateNote, setGateNote] = useState(
+    savedDraft?.fields?.gateNote ?? "Service Gate 2, ask for banquet supervisor"
+  );
+  const [sealed, setSealed] = useState(savedDraft?.checklist?.sealed ?? false);
+  const [veg, setVeg] = useState(savedDraft?.checklist?.veg ?? false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<Listing | null>(null);
 
-  const [mode, setMode] = useState<"voice" | "manual">("voice");
-  const [listingSource, setListingSource] = useState<ListingSource>("manual");
-  const [draftMeta, setDraftMeta] = useState<DraftMeta | null>(null);
-  const draftMetaRef = useRef<DraftMeta | null>(null);
+  const [mode, setMode] = useState<"voice" | "manual">(
+    savedDraft?.fields?.mode ?? "voice"
+  );
+  const [listingSource, setListingSource] = useState<ListingSource>(
+    savedDraft?.listingSource ?? "manual"
+  );
+  const [draftMeta, setDraftMeta] = useState<DraftMeta | null>(
+    savedDraft?.draftMeta ?? null
+  );
+  const draftMetaRef = useRef<DraftMeta | null>(savedDraft?.draftMeta ?? null);
+  const [restoredDraftHint, setRestoredDraftHint] = useState(Boolean(savedDraft));
+  const [draftDirty, setDraftDirty] = useState(Boolean(savedDraft));
+  const suppressDraftPersistenceRef = useRef(false);
+  const submitInFlightRef = useRef(false);
   const [voiceState, setVoiceState] = useState<VoicePollingState>(() =>
     createInitialVoicePollingState()
   );
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
   const voiceControllerRef = useRef<VoicePollingController | null>(null);
   const handledReadyRef = useRef<string | null>(null);
+
+  function markDraftDirty() {
+    suppressDraftPersistenceRef.current = false;
+    setDraftDirty(true);
+    setSuccess(null);
+  }
 
   const checklistComplete = sealed && veg && preparedAt.trim().length > 0;
 
@@ -113,6 +166,7 @@ export function CatererView({ api, profile, onCreated }: CatererViewProps) {
   }
 
   function applyDraft(draft: ListingDraft, meta: DraftMeta) {
+    markDraftDirty();
     setFoodType(draft.foodType ?? "");
     setQuantity(Number.isFinite(draft.quantity) ? String(draft.quantity) : "");
     setPreparedAt((previous) => isoToLocalInputValue(draft.preparedAt) ?? previous);
@@ -133,6 +187,45 @@ export function CatererView({ api, profile, onCreated }: CatererViewProps) {
       voiceControllerRef.current?.cancel();
     };
   }, []);
+
+  useEffect(() => {
+    const key = catererDraftKey(profile.id);
+    if (suppressDraftPersistenceRef.current || success) {
+      try {
+        sessionStorage.removeItem(key);
+      } catch {
+        // Keep posting usable if browser storage is unavailable.
+      }
+      return;
+    }
+    if (!draftDirty) return;
+    const saved: StoredCatererDraft = {
+      fields: { foodType, quantity, preparedAt, pickupBy, address, gateNote, mode },
+      checklist: { sealed, veg },
+      listingSource,
+      draftMeta,
+    };
+    try {
+      sessionStorage.setItem(key, JSON.stringify(saved));
+    } catch {
+      // Keep the form usable if the tab has no session storage quota.
+    }
+  }, [
+    profile.id,
+    success,
+    draftDirty,
+    foodType,
+    quantity,
+    preparedAt,
+    pickupBy,
+    address,
+    gateNote,
+    mode,
+    sealed,
+    veg,
+    listingSource,
+    draftMeta,
+  ]);
 
   useEffect(() => {
     if (voiceState.stage !== "ready" || !voiceState.result) return;
@@ -162,6 +255,7 @@ export function CatererView({ api, profile, onCreated }: CatererViewProps) {
   }, [voiceState.stage, voiceState.result]);
 
   function beginVoiceJob(audioBase64: string, mediaFormat: "webm" | "mp4" | "wav" | "ogg") {
+    markDraftDirty();
     voiceControllerRef.current?.cancel();
     handledReadyRef.current = null;
     updateDraftMeta(null);
@@ -181,6 +275,7 @@ export function CatererView({ api, profile, onCreated }: CatererViewProps) {
   }
 
   function switchToManual() {
+    markDraftDirty();
     recorder.cancel();
     voiceControllerRef.current?.cancel();
     voiceControllerRef.current = null;
@@ -217,6 +312,7 @@ export function CatererView({ api, profile, onCreated }: CatererViewProps) {
   }
 
   async function handleStartRecording() {
+    markDraftDirty();
     setError(null);
     setSuccess(null);
     setVoiceNotice(null);
@@ -249,17 +345,21 @@ export function CatererView({ api, profile, onCreated }: CatererViewProps) {
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
+    if (submitInFlightRef.current) return;
+    submitInFlightRef.current = true;
     setError(null);
     setSuccess(null);
 
     if (!sealed || !veg) {
       setError("Confirm both sealed containers and vegetarian food before posting.");
+      submitInFlightRef.current = false;
       return;
     }
 
     const parsedQty = Number.parseInt(quantity, 10);
     if (!Number.isInteger(parsedQty) || parsedQty < 1) {
       setError("Enter a valid meal count (whole number >= 1).");
+      submitInFlightRef.current = false;
       return;
     }
 
@@ -270,6 +370,7 @@ export function CatererView({ api, profile, onCreated }: CatererViewProps) {
       !Number.isFinite(cutoffDate.getTime())
     ) {
       setError("Enter valid prepared time and pickup cutoff.");
+      submitInFlightRef.current = false;
       return;
     }
 
@@ -295,6 +396,9 @@ export function CatererView({ api, profile, onCreated }: CatererViewProps) {
             ? `voice-jobs/${meta.jobId}.json`
             : undefined,
       });
+      suppressDraftPersistenceRef.current = true;
+      setDraftDirty(false);
+      setRestoredDraftHint(false);
       setSuccess(created);
       setSealed(false);
       setVeg(false);
@@ -310,6 +414,7 @@ export function CatererView({ api, profile, onCreated }: CatererViewProps) {
       setError(err instanceof Error ? err.message : "Could not post listing.");
     } finally {
       setSubmitting(false);
+      submitInFlightRef.current = false;
     }
   }
 
@@ -332,6 +437,9 @@ export function CatererView({ api, profile, onCreated }: CatererViewProps) {
     <section className="card">
       <div className="section-head">
         <h2>Post surplus meals</h2>
+        {restoredDraftHint && (
+          <span className="draft-restored" role="status">Restored draft</span>
+        )}
         <span
           className={`pill ${draftMeta?.source === "sample" ? "pill-sample" : "pill-muted"}`}
         >
@@ -350,7 +458,10 @@ export function CatererView({ api, profile, onCreated }: CatererViewProps) {
           role="tab"
           aria-selected={mode === "voice"}
           className={`mode-btn ${mode === "voice" ? "active" : ""}`}
-          onClick={() => setMode("voice")}
+          onClick={() => {
+            markDraftDirty();
+            setMode("voice");
+          }}
         >
           Voice note (15s)
         </button>
@@ -558,7 +669,7 @@ export function CatererView({ api, profile, onCreated }: CatererViewProps) {
         </div>
       )}
 
-      <form className="stack" onSubmit={handleSubmit}>
+      <form className="stack" onSubmit={handleSubmit} onChange={markDraftDirty}>
         <label
           className={`field ${isLowConfidence("foodType") ? "low-confidence" : ""}`}
         >

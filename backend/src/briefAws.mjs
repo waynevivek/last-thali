@@ -11,7 +11,7 @@ import {
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
-const REGION = "ap-south-1";
+const REGION = process.env.AWS_REGION || "ap-south-1";
 const DEFAULT_MODEL_ID =
   process.env.BEDROCK_MODEL_ID || "apac.anthropic.claude-3-haiku-20240307-v1:0";
 
@@ -126,11 +126,16 @@ export function createAwsBriefWriter({
     );
     if (signal?.aborted) throw new Error("Pickup brief generation was aborted.");
 
-    const audioUrl = await signGetObjectUrl(
-      s3Client,
-      new GetObjectCommand({ Bucket: bucket, Key: key }),
-      { expiresIn: 3600 }
-    );
+    let audioUrl = null;
+    try {
+      audioUrl = await signGetObjectUrl(
+        s3Client,
+        new GetObjectCommand({ Bucket: bucket, Key: key }),
+        { expiresIn: 3600 }
+      );
+    } catch {
+      // The Hinglish text remains useful even when S3 presigning is unavailable.
+    }
     return { text, audioUrl, cached: false };
   };
 

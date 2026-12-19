@@ -28,7 +28,7 @@ function createInMemoryStore() {
         .map((item) => structuredClone(item));
     },
 
-    async reserveListingStock({ id, quantity, now }) {
+    async reserveListingStock({ id, quantity, now, pickup, event }) {
       const listing = listings.get(id);
       if (!listing) return { ok: false, reason: "NOT_FOUND" };
       const expired =
@@ -49,6 +49,8 @@ function createInMemoryStore() {
       }
       listing.remaining -= quantity;
       if (listing.remaining === 0) listing.status = "claimed";
+      pickups.set(pickup.id, structuredClone(pickup));
+      events.push(structuredClone(event));
       return { ok: true, listing: structuredClone(listing) };
     },
 
@@ -71,7 +73,7 @@ function createInMemoryStore() {
         .map((p) => structuredClone(p));
     },
 
-    async claimPickup({ id, volunteerId, volunteerName, eta, now }) {
+    async claimPickup({ id, volunteerId, volunteerName, eta, now, event }) {
       const pickup = pickups.get(id);
       if (!pickup) return { ok: false, reason: "NOT_FOUND" };
 
@@ -94,6 +96,7 @@ function createInMemoryStore() {
       pickup.status = "Assigned";
       pickup.version = (pickup.version ?? 1) + 1;
       pickup.updatedAt = now;
+      events.push(structuredClone(event));
       return { ok: true, pickup: structuredClone(pickup) };
     },
 
@@ -101,7 +104,7 @@ function createInMemoryStore() {
     // volunteerId = :volunteerId AND #status IN (:assigned, :enRoute)
     // REMOVE volunteerId, volunteerName, eta
     // SET #status = :reopened, version = version + :one, updatedAt = :now
-    async dropPickup({ id, volunteerId, now }) {
+    async dropPickup({ id, volunteerId, now, event }) {
       const pickup = pickups.get(id);
       if (!pickup) return { ok: false, reason: "NOT_FOUND" };
 
@@ -128,6 +131,7 @@ function createInMemoryStore() {
       pickup.status = "Reopened";
       pickup.version = (pickup.version ?? 1) + 1;
       pickup.updatedAt = now;
+      events.push(structuredClone(event));
       return { ok: true, pickup: structuredClone(pickup) };
     },
 
@@ -260,6 +264,7 @@ describe("LastThali dropout re-route and timeline (Ticket #6)", () => {
       assert.equal(field in store.pickups.get(pickup.id), false);
     }
     assert.equal("code" in drop.body.pickup, false);
+    assert.equal("shelterId" in drop.body.pickup, false);
     assert.equal(JSON.stringify(drop.body).includes(CODE), false);
 
     // DROPPED event is appended with the dropping volunteer as actor.
@@ -476,6 +481,7 @@ describe("LastThali dropout re-route and timeline (Ticket #6)", () => {
     });
     assert.equal(otherShelterView.status, 200);
     assert.equal("code" in otherShelterView.body.pickup, false);
+    assert.equal("shelterId" in otherShelterView.body.pickup, false);
 
     const volunteerView = await app.handle({
       method: "GET",
@@ -484,6 +490,7 @@ describe("LastThali dropout re-route and timeline (Ticket #6)", () => {
     });
     assert.equal(volunteerView.status, 200);
     assert.equal("code" in volunteerView.body.pickup, false);
+    assert.equal("shelterId" in volunteerView.body.pickup, false);
     assert.equal(JSON.stringify(volunteerView.body).includes(CODE), false);
 
     const missing = await app.handle({

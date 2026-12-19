@@ -21,6 +21,20 @@ function isConditionalCheckFailed(err) {
   return err?.name === "ConditionalCheckFailedException";
 }
 
+function transactionConditionFailed(err, index = 0) {
+  const reasons = err?.CancellationReasons ?? err?.cancellationReasons;
+  if (err?.name !== "TransactionCanceledException") return false;
+  if (reasons?.[index]?.Code) {
+    return reasons[index].Code === "ConditionalCheckFailed";
+  }
+
+  // DynamoDB returns the ordered reasons in the exception message for SDKs
+  // that do not expose CancellationReasons as a structured property.
+  const reasonGroups = [...String(err.message ?? "").matchAll(/\[([^\]]*)\]/g)];
+  const codes = reasonGroups.at(-1)?.[1]?.split(",").map((code) => code.trim());
+  return codes?.[index] === "ConditionalCheckFailed";
+}
+
 export function createDynamoStore({
   listingsTable = process.env.LISTINGS_TABLE,
   pickupsTable = process.env.PICKUPS_TABLE,
@@ -29,7 +43,11 @@ export function createDynamoStore({
 } = {}) {
   async function getListing(id) {
     const res = await client.send(
-      new GetCommand({ TableName: listingsTable, Key: { id } })
+      new GetCommand({
+        TableName: listingsTable,
+        Key: { id },
+        ConsistentRead: true,
+      })
     );
     return res.Item ?? null;
   }
@@ -48,58 +66,48 @@ export function createDynamoStore({
     return res.Items ?? [];
   }
 
-  // Single conditional UpdateItem: the database, not application code, decides
-  // whether stock can be reserved. A failed condition never decrements.
-  async function reserveListingStock({ id, quantity, now }) {
+  // Reserve stock and create the pickup + event as one transaction. The
+  // conditional update is the serialization point for concurrent shelters.
+  async function reserveListingStock({ id, quantity, now, pickup, event }) {
     try {
-      const res = await client.send(
-        new UpdateCommand({
-          TableName: listingsTable,
-          Key: { id },
-          ConditionExpression:
-            "remaining >= :qty AND #status = :open AND pickupBy > :now",
-          UpdateExpression: "SET remaining = remaining - :qty",
-          ExpressionAttributeNames: { "#status": "status" },
-          ExpressionAttributeValues: {
-            ":qty": quantity,
-            ":open": "open",
-            ":now": now,
-          },
-          ReturnValues: "ALL_NEW",
+      await client.send(
+        new TransactWriteCommand({
+          TransactItems: [
+            {
+              Update: {
+                TableName: listingsTable,
+                Key: { id },
+                ConditionExpression:
+                  "remaining >= :qty AND #status = :open AND pickupBy > :now",
+                UpdateExpression: "SET remaining = remaining - :qty",
+                ExpressionAttributeNames: { "#status": "status" },
+                ExpressionAttributeValues: {
+                  ":qty": quantity,
+                  ":open": "open",
+                  ":now": now,
+                },
+              },
+            },
+            {
+              Put: {
+                TableName: pickupsTable,
+                Item: pickup,
+                ConditionExpression: "attribute_not_exists(id)",
+              },
+            },
+            {
+              Put: {
+                TableName: eventsTable,
+                Item: event,
+                ConditionExpression:
+                  "attribute_not_exists(pickupId) AND attribute_not_exists(sk)",
+              },
+            },
+          ],
         })
       );
-
-      let listing = res.Attributes;
-
-      // Close the listing exactly when the last meal is reserved.
-      if (listing && listing.remaining === 0) {
-        try {
-          const flipped = await client.send(
-            new UpdateCommand({
-              TableName: listingsTable,
-              Key: { id },
-              ConditionExpression: "remaining = :zero AND #status = :open",
-              UpdateExpression: "SET #status = :claimed",
-              ExpressionAttributeNames: { "#status": "status" },
-              ExpressionAttributeValues: {
-                ":zero": 0,
-                ":open": "open",
-                ":claimed": "claimed",
-              },
-              ReturnValues: "ALL_NEW",
-            })
-          );
-          listing = flipped.Attributes ?? listing;
-        } catch (err) {
-          // A concurrent claim already closed it, or a later claim is still
-          // impossible because remaining = 0. Either way the stock is safe.
-          if (!isConditionalCheckFailed(err)) throw err;
-        }
-      }
-
-      return { ok: true, listing };
     } catch (err) {
-      if (!isConditionalCheckFailed(err)) throw err;
+      if (!transactionConditionFailed(err, 0)) throw err;
 
       // Read the current item to classify the conflict (shortfall vs expired).
       // Always a fresh read so the shape stays consistent across SDK versions.
@@ -116,6 +124,38 @@ export function createDynamoStore({
         listing: current,
       };
     }
+
+    let listing = await getListing(id);
+    if (!listing) return { ok: false, reason: "NOT_FOUND" };
+
+    // Close a now-empty listing after the reservation. Concurrent partial
+    // claims can jointly exhaust stock, so any caller can perform this guarded
+    // status update once the atomic transaction has completed.
+    if (listing.remaining === 0 && listing.status === "open") {
+      try {
+        const closed = await client.send(
+          new UpdateCommand({
+            TableName: listingsTable,
+            Key: { id },
+            ConditionExpression: "remaining = :zero AND #status = :open",
+            UpdateExpression: "SET #status = :claimed",
+            ExpressionAttributeNames: { "#status": "status" },
+            ExpressionAttributeValues: {
+              ":zero": 0,
+              ":open": "open",
+              ":claimed": "claimed",
+            },
+            ReturnValues: "ALL_NEW",
+          })
+        );
+        listing = closed.Attributes ?? { ...listing, status: "claimed" };
+      } catch (err) {
+        // The reservation already committed. A failed best-effort status flip
+        // cannot change the stock condition, so keep the successful response.
+        listing = (await getListing(id)) ?? listing;
+      }
+    }
+    return { ok: true, listing };
   }
 
   async function getPickup(id) {
@@ -134,34 +174,47 @@ export function createDynamoStore({
 
   // Atomic volunteer claim race: attribute_not_exists(volunteerId) guarantees
   // at most one winner; status must be claimable (ShelterClaimed or Reopened).
-  async function claimPickup({ id, volunteerId, volunteerName, eta, now }) {
+  async function claimPickup({ id, volunteerId, volunteerName, eta, now, event }) {
     try {
-      const res = await client.send(
-        new UpdateCommand({
-          TableName: pickupsTable,
-          Key: { id },
-          ConditionExpression:
-            "attribute_not_exists(volunteerId) AND #status IN (:shelterClaimed, :reopened)",
-          UpdateExpression:
-            "SET volunteerId = :volunteerId, volunteerName = :volunteerName, eta = :eta, #status = :assigned, version = version + :one, updatedAt = :now",
-          ExpressionAttributeNames: { "#status": "status" },
-          ExpressionAttributeValues: {
-            ":shelterClaimed": "ShelterClaimed",
-            ":reopened": "Reopened",
-            ":assigned": "Assigned",
-            ":volunteerId": volunteerId,
-            ":volunteerName": volunteerName,
-            ":eta": eta,
-            ":one": 1,
-            ":now": now,
-          },
-          ReturnValues: "ALL_NEW",
+      await client.send(
+        new TransactWriteCommand({
+          TransactItems: [
+            {
+              Update: {
+                TableName: pickupsTable,
+                Key: { id },
+                ConditionExpression:
+                  "attribute_not_exists(volunteerId) AND #status IN (:shelterClaimed, :reopened)",
+                UpdateExpression:
+                  "SET volunteerId = :volunteerId, volunteerName = :volunteerName, eta = :eta, #status = :assigned, version = version + :one, updatedAt = :now",
+                ExpressionAttributeNames: { "#status": "status" },
+                ExpressionAttributeValues: {
+                  ":shelterClaimed": "ShelterClaimed",
+                  ":reopened": "Reopened",
+                  ":assigned": "Assigned",
+                  ":volunteerId": volunteerId,
+                  ":volunteerName": volunteerName,
+                  ":eta": eta,
+                  ":one": 1,
+                  ":now": now,
+                },
+              },
+            },
+            {
+              Put: {
+                TableName: eventsTable,
+                Item: event,
+                ConditionExpression:
+                  "attribute_not_exists(pickupId) AND attribute_not_exists(sk)",
+              },
+            },
+          ],
         })
       );
-      const pickup = res.Attributes ?? (await getPickup(id));
+      const pickup = await getPickup(id);
       return { ok: true, pickup };
     } catch (err) {
-      if (!isConditionalCheckFailed(err)) throw err;
+      if (!transactionConditionFailed(err, 0)) throw err;
 
       const current = await getPickup(id);
       if (!current) {
@@ -178,32 +231,45 @@ export function createDynamoStore({
     }
   }
 
-  // Conditional dropout: a single UpdateItem clears the volunteer fields so
-  // future claims pass attribute_not_exists(volunteerId), then reopens it.
-  async function dropPickup({ id, volunteerId, now }) {
+  // Conditional dropout transaction clears the volunteer fields, reopens the
+  // pickup, and appends its event so future claims can proceed consistently.
+  async function dropPickup({ id, volunteerId, now, event }) {
     try {
-      const res = await client.send(
-        new UpdateCommand({
-          TableName: pickupsTable,
-          Key: { id },
-          ConditionExpression: DROP_PICKUP_CONDITION,
-          UpdateExpression: DROP_PICKUP_UPDATE,
-          ExpressionAttributeNames: { "#status": "status" },
-          ExpressionAttributeValues: {
-            ":volunteerId": volunteerId,
-            ":assigned": "Assigned",
-            ":enRoute": "EnRoute",
-            ":reopened": "Reopened",
-            ":one": 1,
-            ":now": now,
-          },
-          ReturnValues: "ALL_NEW",
+      await client.send(
+        new TransactWriteCommand({
+          TransactItems: [
+            {
+              Update: {
+                TableName: pickupsTable,
+                Key: { id },
+                ConditionExpression: DROP_PICKUP_CONDITION,
+                UpdateExpression: DROP_PICKUP_UPDATE,
+                ExpressionAttributeNames: { "#status": "status" },
+                ExpressionAttributeValues: {
+                  ":volunteerId": volunteerId,
+                  ":assigned": "Assigned",
+                  ":enRoute": "EnRoute",
+                  ":reopened": "Reopened",
+                  ":one": 1,
+                  ":now": now,
+                },
+              },
+            },
+            {
+              Put: {
+                TableName: eventsTable,
+                Item: event,
+                ConditionExpression:
+                  "attribute_not_exists(pickupId) AND attribute_not_exists(sk)",
+              },
+            },
+          ],
         })
       );
-      const pickup = res.Attributes ?? (await getPickup(id));
+      const pickup = await getPickup(id);
       return { ok: true, pickup };
     } catch (err) {
-      if (!isConditionalCheckFailed(err)) throw err;
+      if (!transactionConditionFailed(err, 0)) throw err;
 
       const current = await getPickup(id);
       if (!current) {

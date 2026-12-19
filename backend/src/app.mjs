@@ -21,7 +21,6 @@ const CLAIM_PATH = /^\/listings\/([^/]+)\/claims$/;
 const PICKUP_CLAIM_PATH = /^\/pickups\/([^/]+)\/claim$/;
 const PICKUP_DROP_PATH = /^\/pickups\/([^/]+)\/drop$/;
 const PICKUP_DETAIL_PATH = /^\/pickups\/([^/]+)$/;
-const CACHED_BRIEF_KEY = "briefs/pickup-brief-fallback.mp3";
 const VOICE_JOB_PATH = /^\/voice\/([^/]+)$/;
 
 function json(status, body) {
@@ -32,17 +31,9 @@ function randomDeliveryCode() {
   return String(Math.floor(Math.random() * 10000)).padStart(4, "0");
 }
 
-function stripCode(pickup) {
-  const { code: _code, ...rest } = pickup;
+function volunteerPickup(pickup) {
+  const { code: _code, shelterId: _shelterId, ...rest } = pickup;
   return rest;
-}
-
-function defaultFallbackAudioUrl() {
-  const bucket = process.env.AUDIO_BUCKET;
-  if (bucket) {
-    return `https://${bucket}.s3.ap-south-1.amazonaws.com/${CACHED_BRIEF_KEY}`;
-  }
-  return "https://last-thali-audio.s3.ap-south-1.amazonaws.com/briefs/pickup-brief-fallback.mp3";
 }
 
 function buildTemplateBriefText({ pickup, listing }) {
@@ -78,7 +69,7 @@ export function createApp({
   // Optional live brief writer (wired to Bedrock + Polly in Ticket #9).
   briefWriter = null,
   briefTimeoutMs = 4000,
-  fallbackAudioUrl = defaultFallbackAudioUrl(),
+  fallbackAudioUrl = null,
   env = process.env,
   telegramFetch = (...args) => fetch(...args),
   logger = console,
@@ -150,10 +141,44 @@ export function createApp({
     }
 
     const at = now();
+    const sourceListing = await store.getListing(listingId);
+    if (!sourceListing) {
+      return json(404, {
+        error: "NOT_FOUND",
+        message: "Listing not found.",
+      });
+    }
+
+    // Build both rows before entering the transaction so reservation, pickup,
+    // and timeline event either all commit or all remain unchanged.
+    const pickup = {
+      id: newId(),
+      listingId,
+      shelterId: value.shelterId,
+      shelterName: value.shelterName,
+      quantity: value.quantity,
+      status: "ShelterClaimed",
+      version: 1,
+      code: newCode(),
+      createdAt: at,
+      updatedAt: at,
+    };
+    const event = {
+      pickupId: pickup.id,
+      sk: `${at}#${newId()}`,
+      type: "SHELTER_CLAIMED",
+      actor: value.shelterId,
+      message: `${value.shelterName} reserved ${value.quantity} meals${
+        sourceListing.foodType ? ` (${sourceListing.foodType})` : ""
+      }.`,
+      at,
+    };
     const result = await store.reserveListingStock({
       id: listingId,
       quantity: value.quantity,
       now: at,
+      pickup,
+      event,
     });
 
     if (!result.ok) {
@@ -184,32 +209,6 @@ export function createApp({
     }
 
     const listing = result.listing;
-    // Omit volunteerId/volunteerName/eta entirely (not null) so DynamoDB's
-    // attribute_not_exists(volunteerId) condition works for future claims.
-    const pickup = {
-      id: newId(),
-      listingId,
-      shelterId: value.shelterId,
-      shelterName: value.shelterName,
-      quantity: value.quantity,
-      status: "ShelterClaimed",
-      version: 1,
-      code: newCode(),
-      createdAt: at,
-      updatedAt: at,
-    };
-    await store.putPickup(pickup);
-
-    await store.putEvent({
-      pickupId: pickup.id,
-      sk: `${at}#${newId()}`,
-      type: "SHELTER_CLAIMED",
-      actor: value.shelterId,
-      message: `${value.shelterName} reserved ${value.quantity} meals${
-        listing.foodType ? ` (${listing.foodType})` : ""
-      }.`,
-      at,
-    });
 
     return json(200, {
       pickup,
@@ -268,7 +267,7 @@ export function createApp({
       }
       return {
         text: buildTemplateBriefText({ pickup, listing }),
-        audioUrl: resolvedFallbackAudioUrl || defaultFallbackAudioUrl(),
+        audioUrl: resolvedFallbackAudioUrl,
         cached: true,
       };
     };
@@ -286,7 +285,7 @@ export function createApp({
       const result = await withTimeout(
         Promise.resolve().then(() =>
           briefWriter({
-            pickup: stripCode(pickup),
+            pickup: volunteerPickup(pickup),
             listing,
             signal: abortController.signal,
           })
@@ -297,15 +296,16 @@ export function createApp({
       if (
         !result ||
         typeof result.text !== "string" ||
-        result.text.trim().length === 0 ||
-        typeof result.audioUrl !== "string" ||
-        result.audioUrl.trim().length === 0
+        result.text.trim().length === 0
       ) {
         return fallback();
       }
       return {
         text: result.text.trim(),
-        audioUrl: result.audioUrl.trim(),
+        audioUrl:
+          typeof result.audioUrl === "string" && result.audioUrl.trim()
+            ? result.audioUrl.trim()
+            : null,
         cached: false,
       };
     } catch {
@@ -321,12 +321,21 @@ export function createApp({
     }
 
     const at = now();
+    const event = {
+      pickupId,
+      sk: `${at}#${newId()}`,
+      type: "VOLUNTEER_CLAIMED",
+      actor: value.volunteerId,
+      message: `${value.volunteerName} claimed pickup, ETA ${value.eta}.`,
+      at,
+    };
     const result = await store.claimPickup({
       id: pickupId,
       volunteerId: value.volunteerId,
       volunteerName: value.volunteerName,
       eta: value.eta,
       now: at,
+      event,
     });
 
     if (!result.ok) {
@@ -363,16 +372,7 @@ export function createApp({
     }
 
     const pickup = result.pickup;
-    await store.putEvent({
-      pickupId: pickup.id,
-      sk: `${at}#${newId()}`,
-      type: "VOLUNTEER_CLAIMED",
-      actor: value.volunteerId,
-      message: `${value.volunteerName} claimed pickup, ETA ${value.eta}.`,
-      at,
-    });
-
-    const safePickup = stripCode(pickup);
+    const safePickup = volunteerPickup(pickup);
     const listing =
       typeof store.getListing === "function"
         ? await store.getListing(pickup.listingId)
@@ -389,10 +389,21 @@ export function createApp({
     }
 
     const at = now();
+    const event = {
+      pickupId,
+      sk: `${at}#${newId()}`,
+      type: "DROPPED",
+      actor: value.volunteerId,
+      message: `Volunteer ${value.volunteerId} dropped pickup${
+        value.reason ? `: ${value.reason}` : ""
+      }. Reopened for the next volunteer.`,
+      at,
+    };
     const result = await store.dropPickup({
       id: pickupId,
       volunteerId: value.volunteerId,
       now: at,
+      event,
     });
 
     if (!result.ok) {
@@ -413,18 +424,7 @@ export function createApp({
     }
 
     const pickup = result.pickup;
-    await store.putEvent({
-      pickupId: pickup.id,
-      sk: `${at}#${newId()}`,
-      type: "DROPPED",
-      actor: value.volunteerId,
-      message: `Volunteer ${value.volunteerId} dropped pickup${
-        value.reason ? `: ${value.reason}` : ""
-      }. Reopened for the next volunteer.`,
-      at,
-    });
-
-    const safePickup = stripCode(pickup);
+    const safePickup = volunteerPickup(pickup);
     const listing =
       typeof store.getListing === "function"
         ? await store.getListing(pickup.listingId)
@@ -531,7 +531,7 @@ export function createApp({
     const visiblePickup =
       scopedShelterId && pickup.shelterId === scopedShelterId
         ? { ...pickup }
-        : stripCode(pickup);
+        : volunteerPickup(pickup);
 
     const rawEvents =
       typeof store.listEvents === "function"
@@ -570,7 +570,7 @@ export function createApp({
       .map((pickup) =>
         scopedShelterId && pickup.shelterId === scopedShelterId
           ? { ...pickup }
-          : stripCode(pickup)
+          : volunteerPickup(pickup)
       )
       .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
 

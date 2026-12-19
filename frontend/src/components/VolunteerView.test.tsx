@@ -17,7 +17,6 @@ function activePickup(): VolunteerPickup {
   return {
     id: "pickup-1",
     listingId: "listing-1",
-    shelterId: "shelter-asha",
     shelterName: "Asha Night Shelter",
     quantity: 30,
     volunteerId: "volunteer-priya",
@@ -34,7 +33,6 @@ function reopenedPickup(): VolunteerPickup {
   return {
     id: "pickup-1",
     listingId: "listing-1",
-    shelterId: "shelter-asha",
     shelterName: "Asha Night Shelter",
     quantity: 30,
     status: "Reopened",
@@ -119,6 +117,7 @@ describe("VolunteerView dropout and timeline UI (Ticket #6)", () => {
     cleanup();
     vi.clearAllMocks();
     state.dropped = false;
+    sessionStorage.clear();
   });
 
   it("shows the Events timeline from GET /pickups/{id} and drops an active pickup", async () => {
@@ -165,6 +164,7 @@ describe("VolunteerView pickup brief audio (Issue #9)", () => {
     cleanup();
     vi.clearAllMocks();
     state.dropped = false;
+    sessionStorage.clear();
   });
 
   it.each([
@@ -222,8 +222,64 @@ describe("VolunteerView pickup brief audio (Issue #9)", () => {
     if (audioUrl) {
       expect(player?.getAttribute("src")).toBe(audioUrl);
       expect(player?.hasAttribute("controls")).toBe(true);
+      const savedBrief = JSON.parse(
+        sessionStorage.getItem("last-thali:volunteer-brief:pickup-1") ?? "null"
+      );
+      expect(savedBrief.text).toBe(briefText);
     } else {
       expect(player).toBeNull();
     }
+  });
+
+  it("rehydrates the brief by pickup id and explains when audio is unavailable", async () => {
+    sessionStorage.setItem(
+      "last-thali:volunteer-brief:pickup-1",
+      JSON.stringify({ text: "Restored pickup instructions", audioUrl: null, cached: true })
+    );
+    render(
+      <VolunteerView
+        api={makeApi()}
+        profile={PRIYA}
+        openListingCount={0}
+        onImpactChanged={() => undefined}
+      />
+    );
+
+    expect(await screen.findByText("Restored pickup instructions")).toBeTruthy();
+    expect(screen.getByText("Audio unavailable — use the text brief")).toBeTruthy();
+  });
+
+  it("hides a player that fails and points volunteers to the text brief", async () => {
+    const api = makeApi({
+      listPickups: async (params = {}) =>
+        params.volunteerId ? [] : [reopenedPickup()],
+      claimPickup: async () => ({
+        pickup: activePickup(),
+        brief: {
+          text: "Read these pickup instructions",
+          audioUrl: "https://audio.example/brief.mp3",
+          cached: false,
+        },
+      }),
+    });
+    const { container } = render(
+      <VolunteerView
+        api={api}
+        profile={PRIYA}
+        openListingCount={0}
+        onImpactChanged={() => undefined}
+      />
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Claim pickup" }));
+
+    const player = await waitFor(() => {
+      const element = container.querySelector("audio");
+      expect(element).toBeTruthy();
+      return element as HTMLAudioElement;
+    });
+    fireEvent.error(player);
+
+    expect(container.querySelector("audio")).toBeNull();
+    expect(screen.getByText("Audio unavailable — use the text brief")).toBeTruthy();
   });
 });

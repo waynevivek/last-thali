@@ -31,7 +31,7 @@ function createInMemoryStore() {
     // Mirrors the DynamoDB conditional UpdateItem contract. The check and
     // mutation happen synchronously before returning, so concurrent callers
     // are serialized exactly like a conditional write.
-    async reserveListingStock({ id, quantity, now }) {
+    async reserveListingStock({ id, quantity, now, pickup, event }) {
       const listing = listings.get(id);
       if (!listing) return { ok: false, reason: "NOT_FOUND" };
 
@@ -54,6 +54,8 @@ function createInMemoryStore() {
 
       listing.remaining -= quantity;
       if (listing.remaining === 0) listing.status = "claimed";
+      pickups.set(pickup.id, structuredClone(pickup));
+      events.push(structuredClone(event));
       return { ok: true, listing: structuredClone(listing) };
     },
 
@@ -380,6 +382,7 @@ describe("LastThali shelter stock reservation (Ticket #3)", () => {
     assert.equal(unscoped.body.pickups.length, 2);
     for (const pickup of unscoped.body.pickups) {
       assert.equal("code" in pickup, false);
+      assert.equal("shelterId" in pickup, false);
     }
 
     // Explicit shelterId for a non-owner never unlocks someone else's code.

@@ -191,7 +191,7 @@ describe("frontend mock shelter claims (Ticket #3)", () => {
 
     const asha = await api.listPickups({ shelterId: "shelter-asha" });
     expect(asha).toHaveLength(1);
-    expect(asha[0].shelterId).toBe("shelter-asha");
+    expect((asha[0] as ShelterPickup).shelterId).toBe("shelter-asha");
     expect((asha[0] as ShelterPickup).code).toBe("1357");
 
     // Different shelter scope cannot see Asha's reservation or code.
@@ -203,6 +203,7 @@ describe("frontend mock shelter claims (Ticket #3)", () => {
     expect(unscoped).toHaveLength(2);
     for (const pickup of unscoped) {
       expect("code" in pickup).toBe(false);
+      expect("shelterId" in pickup).toBe(false);
     }
 
     // Listing/status filters still work.

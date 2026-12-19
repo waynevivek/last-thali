@@ -126,4 +126,30 @@ describe("AWS pickup brief writer (Issue #9)", () => {
     assert.equal(signals.length, 3);
     assert.ok(signals.every((signal) => signal === abortController.signal));
   });
+
+  it("keeps the generated text brief when signing its MP3 URL fails", async () => {
+    const writer = createAwsBriefWriter({
+      bucket: "last-thali-audio",
+      bedrockClient: {
+        async send() {
+          return { output: { message: { content: [{ text: LIVE_TEXT }] } } };
+        },
+      },
+      pollyClient: {
+        async send() {
+          return { AudioStream: Buffer.from("mp3-data") };
+        },
+      },
+      s3Client: { async send() { return {}; } },
+      signGetObjectUrl: async () => {
+        throw new Error("signing unavailable");
+      },
+    });
+
+    assert.deepEqual(await writer({ pickup: PICKUP, listing: LISTING }), {
+      text: LIVE_TEXT,
+      audioUrl: null,
+      cached: false,
+    });
+  });
 });
