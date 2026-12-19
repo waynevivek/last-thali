@@ -90,6 +90,12 @@ export function createVoiceController({
 
     const jobId = newId();
     const at = now();
+    if (value.transcript) {
+      const drafting = { jobId, status: "processing", stage: "drafting", transcript: value.transcript, catererId: value.catererId, createdAt: at, updatedAt: at };
+      await voiceStore.putJob(jobId, drafting);
+      return json(202, { jobId, status: "processing" });
+    }
+
     const audioKey = `voice-audio/${jobId}.${value.mediaFormat}`;
 
     await voiceStore.putAudio({
@@ -207,11 +213,7 @@ export function createVoiceController({
         mediaFormat: job.mediaFormat,
       });
     } catch {
-      return markFailed(
-        job,
-        "BEDROCK_FAILED",
-        "Could not extract a listing draft from the transcript."
-      );
+      extraction = deterministicExtraction(job.transcript, new Date(now()));
     }
 
     const confidence = sanitizeConfidence(extraction?.confidence);
@@ -234,4 +236,32 @@ export function createVoiceController({
   }
 
   return { start, get };
+}
+
+function deterministicExtraction(transcript, now) {
+  const text = String(transcript ?? "");
+  const quantity = Number(text.match(/\b(\d{1,4})\b/)?.[1]);
+  const time = text.match(/(?:pickup\s*by|before|by)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i);
+  let pickupBy = new Date(now.getTime() + 90 * 60_000);
+  if (time) {
+    let hour = Number(time[1]) % 12;
+    if ((time[3] || "").toLowerCase() === "pm") hour += 12;
+    pickupBy.setHours(hour, Number(time[2] || 0), 0, 0);
+    if (pickupBy <= now) pickupBy.setDate(pickupBy.getDate() + 1);
+  }
+  const nonVeg = /non[- ]?veg|chicken|meat|egg/i.test(text);
+  const draft = {
+    foodType: nonVeg ? "Surplus non-vegetarian meals" : "Surplus meals",
+    quantity: quantity || 1,
+    preparedAt: new Date(now.getTime() - 20 * 60_000).toISOString(),
+    pickupBy: pickupBy.toISOString(),
+    address: text.match(/(?:at|address)\s+([^,.]+)/i)?.[1]?.trim() || "Pickup address to confirm",
+    gateNote: "",
+    lat: 19.076,
+    lng: 72.8777,
+    veg: !nonVeg,
+    sealed: /sealed/i.test(text),
+  };
+  const confidence = { quantity: quantity ? 0.65 : 0.2, veg: /veg|non[- ]?veg/i.test(text) ? 0.65 : 0.2, sealed: /sealed/i.test(text) ? 0.65 : 0.2, pickupBy: time ? 0.65 : 0.2, address: /(?:at|address)\s+/i.test(text) ? 0.65 : 0.2, foodType: 0.4, preparedAt: 0.2, gateNote: 0.2, lat: 0.2, lng: 0.2 };
+  return { draft, confidence };
 }

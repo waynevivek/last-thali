@@ -166,6 +166,12 @@ export function validateVoiceStart(body) {
     return { error: "Request body must be a JSON object." };
   }
 
+  if (isNonEmptyString(body.transcript)) {
+    if (!isNonEmptyString(body.catererId)) return { error: "catererId is required." };
+    if (body.transcript.trim().length > 5000) return { error: "transcript exceeds the 5000 character limit." };
+    return { value: { transcript: body.transcript.trim(), catererId: body.catererId.trim() } };
+  }
+
   if (!MEDIA_FORMATS.has(body.mediaFormat)) {
     return {
       error: "mediaFormat must be one of: webm, mp4, wav, ogg.",

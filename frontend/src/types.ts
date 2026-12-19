@@ -182,8 +182,9 @@ export interface ClaimConflictDetails {
 export type MediaFormat = "webm" | "mp4" | "wav" | "ogg";
 
 export interface VoiceStartRequest {
-  audioBase64: string;
-  mediaFormat: MediaFormat;
+  audioBase64?: string;
+  mediaFormat?: MediaFormat;
+  transcript?: string;
   catererId: string;
 }
 

@@ -6,7 +6,7 @@ A caterer speaks in Hinglish, AI drafts a safe pickup for human confirmation, sh
 
 ## Status
 
-Pre-implementation setup. Architecture and sprint plan live in [`docs/PLAN.md`](docs/PLAN.md).
+Live demo deployed in `ap-south-1`. Architecture and sprint plan live in [`docs/PLAN.md`](docs/PLAN.md).
 
 ## Layout
 
@@ -34,3 +34,24 @@ We use the Matt Pocock skill workflow to keep scope tight and testable:
   ```
 
   The bucket name is available as the `AudioBucketName` CloudFormation output.
+
+## Live API and race proof
+
+Live API: <https://obh3bmgxg6.execute-api.ap-south-1.amazonaws.com>
+
+Verified against the deployed Mumbai API:
+
+```text
+LastThali | Parallel claim race proof
+======================================
+Race 1 | Shelter stock
+  200: 1  409 INSUFFICIENT_STOCK: 4  remaining: 10
+  invariant: PASS (exactly one winner, no negative stock)
+
+Race 2 | Volunteer pickup
+  200: 1  409 ALREADY_CLAIMED: 4
+  code leak: NONE
+  invariant: PASS (exactly one winner, N-1 losers)
+```
+
+The AWS Starter project is subject to organization SCP controls: Amazon Transcribe job APIs are explicitly denied in the checked Regions, and Bedrock invocation may return `Operation not allowed`. The demo therefore supports browser speech recognition that sends a transcript directly for extraction, while retaining the audio + Transcribe path for environments where it is permitted. When Bedrock is blocked, the backend uses a deterministic, low-confidence draft and still requires the caterer to review it and confirm the sealed/vegetarian/prepared-time safety checklist.

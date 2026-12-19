@@ -414,7 +414,8 @@ components:
 
     VoiceStartRequest:
       type: object
-      required: [audioBase64, mediaFormat, catererId]
+      required: [catererId]
+      description: Provide either audioBase64 with mediaFormat for Transcribe, or transcript to bypass speech transcription and draft directly.
       properties:
         audioBase64:
           type: string
@@ -423,6 +424,10 @@ components:
           $ref: '#/components/schemas/MediaFormat'
         catererId:
           type: string
+        transcript:
+          type: string
+          maxLength: 5000
+          description: Optional browser SpeechRecognition transcript. When present, audio upload and Transcribe are skipped.
 
     VoiceStartResponse:
       type: object

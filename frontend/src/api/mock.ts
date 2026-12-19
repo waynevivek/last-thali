@@ -618,17 +618,17 @@ export function createMockApi({
     },
 
     async startVoiceJob(input: VoiceStartRequest): Promise<VoiceStartResponse> {
-      if (!MEDIA_FORMATS.has(input.mediaFormat)) {
+      if (!input.transcript && !MEDIA_FORMATS.has(input.mediaFormat!)) {
         throw new ApiError(
           400,
           "VALIDATION_ERROR",
           "mediaFormat must be one of: webm, mp4, wav, ogg."
         );
       }
-      if (typeof input.audioBase64 !== "string") {
+      if (!input.transcript && typeof input.audioBase64 !== "string") {
         throw new ApiError(400, "VALIDATION_ERROR", "audioBase64 is required.");
       }
-      const cleaned = input.audioBase64.replace(/\s+/g, "");
+      const cleaned = (input.audioBase64 ?? "").replace(/\s+/g, "");
       if (
         cleaned.length === 0 ||
         cleaned.length % 4 !== 0 ||
@@ -659,7 +659,7 @@ export function createMockApi({
       const record: MockVoiceJobRecord = {
         jobId,
         catererId: input.catererId.trim(),
-        mediaFormat: input.mediaFormat,
+        mediaFormat: input.mediaFormat!,
         polls: 0,
         createdAt: now(),
       };

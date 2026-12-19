@@ -324,7 +324,7 @@ describe("LastThali async voice API (Ticket #8)", () => {
     assert.equal(calls, 1);
   });
 
-  it("returns and persists failed for transcription or Bedrock errors", async () => {
+  it("returns failed for Transcribe errors and low-confidence draft for Bedrock errors", async () => {
     const failedTranscribe = makeApp();
     await startVoice(failedTranscribe.app);
     failedTranscribe.transcribe.state.status = "FAILED";
@@ -358,10 +358,9 @@ describe("LastThali async voice API (Ticket #8)", () => {
       query: {},
     });
     assert.equal(bedrockRes.status, 200);
-    assert.equal(bedrockRes.body.status, "failed");
-    assert.equal(bedrockRes.body.error, "BEDROCK_FAILED");
-    assert.match(bedrockRes.body.message, /draft/i);
-    assert.equal(failedBedrock.voiceStore.jobs.get("job-1").status, "failed");
+    assert.equal(bedrockRes.body.status, "ready");
+    assert.ok(bedrockRes.body.lowConfidenceFields.includes("quantity"));
+    assert.equal(failedBedrock.voiceStore.jobs.get("job-1").status, "ready");
 
     const failedStart = makeApp();
     failedStart.transcribe.state.throwOnStart = true;

@@ -149,6 +149,8 @@ export function CatererView({ api, profile, onCreated }: CatererViewProps) {
     createInitialVoicePollingState()
   );
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
+  const [speechLang, setSpeechLang] = useState<"hi-IN" | "en-IN">("hi-IN");
+  const [speechListening, setSpeechListening] = useState(false);
   const voiceControllerRef = useRef<VoicePollingController | null>(null);
   const handledReadyRef = useRef<string | null>(null);
 
@@ -272,6 +274,32 @@ export function CatererView({ api, profile, onCreated }: CatererViewProps) {
       onState: (state) => setVoiceState(state),
     });
     voiceControllerRef.current = controller;
+  }
+
+  async function startSpeechRecognition() {
+    type SpeechResult = { transcript: string };
+    type Recognition = { lang: string; interimResults: boolean; onresult: ((event: { results: ArrayLike<ArrayLike<SpeechResult>> }) => void) | null; onerror: (() => void) | null; onend: (() => void) | null; start: () => void; stop: () => void };
+    const speechWindow = window as typeof window & { SpeechRecognition?: new () => Recognition; webkitSpeechRecognition?: new () => Recognition };
+    const RecognitionCtor = speechWindow.SpeechRecognition ?? speechWindow.webkitSpeechRecognition;
+    if (!RecognitionCtor) { setError("Browser speech recognition is unavailable. Record a note or type manually."); return; }
+    const recognition = new RecognitionCtor();
+    recognition.lang = speechLang;
+    recognition.interimResults = false;
+    setSpeechListening(true);
+    recognition.onend = () => setSpeechListening(false);
+    recognition.onerror = () => { setSpeechListening(false); setError("Speech recognition failed. Try recording or type manually."); };
+    recognition.onresult = async (event) => {
+      const transcript = event.results[0]?.[0]?.transcript?.trim();
+      if (!transcript) return;
+      markDraftDirty();
+      try {
+        const { jobId } = await api.startVoiceJob({ transcript, catererId: profile.id });
+        const job = await api.getVoiceJob(jobId);
+        if (job.status === "ready") setVoiceState({ ...createInitialVoicePollingState(), stage: "ready", jobId, result: job });
+        else setVoiceNotice("Transcript received. Please wait for the draft.");
+      } catch (err) { setError(err instanceof Error ? err.message : "Could not create a transcript draft."); }
+    };
+    recognition.start();
   }
 
   function switchToManual() {
@@ -597,6 +625,10 @@ export function CatererView({ api, profile, onCreated }: CatererViewProps) {
           )}
 
           <div className="voice-recorder">
+            <div className="voice-actions">
+              <label>Recognition language <select value={speechLang} onChange={(e) => setSpeechLang(e.target.value as "hi-IN" | "en-IN")}><option value="hi-IN">Hindi / Hinglish</option><option value="en-IN">Indian English</option></select></label>
+              <button type="button" className="btn-secondary" onClick={() => void startSpeechRecognition()} disabled={speechListening || voiceActive}>{speechListening ? "Listening…" : "Speak live"}</button>
+            </div>
             {recorder.status === "recording" ? (
               <div className="recorder-live">
                 <div className="recorder-status">
