@@ -51,14 +51,17 @@ function buildTemplateBriefText({ pickup, listing }) {
   const cutoff = listing?.pickupBy ? ` Cutoff ${listing.pickupBy}.` : "";
   return (
     `Aapko ${pickup.quantity} sealed veg meals ${address} se lene hain.${gate}\n` +
-    `Sealed boxes check karo aur shelter par 4-digit code se handoff confirm karo.${cutoff}`
+    `Sealed veg aur prepared-time checklist check karo; shelter par 4-digit code se handoff confirm karo.${cutoff}`
   );
 }
 
-function withTimeout(promise, ms) {
+function withTimeout(promise, ms, abortController) {
   let timer;
   const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error("BRIEF_TIMEOUT")), ms);
+    timer = setTimeout(() => {
+      abortController?.abort();
+      reject(new Error("BRIEF_TIMEOUT"));
+    }, ms);
   });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
@@ -219,22 +222,77 @@ export function createApp({
   }
 
   async function generatePickupBrief({ pickup, listing }) {
-    const fallback = () => ({
-      text: buildTemplateBriefText({ pickup, listing }),
-      audioUrl: fallbackAudioUrl,
-      cached: true,
-    });
+    const generationStartedAt = Date.now();
+    let resolvedFallbackAudioUrl =
+      typeof fallbackAudioUrl === "string" && fallbackAudioUrl.trim()
+        ? fallbackAudioUrl.trim()
+        : null;
+    let fallbackAudioUrlReady = typeof fallbackAudioUrl !== "function";
+    const fallbackAudioUrlPromise =
+      typeof fallbackAudioUrl === "function"
+        ? Promise.resolve()
+            .then(() => fallbackAudioUrl())
+            .then(
+              (url) => {
+                if (typeof url === "string" && url.trim()) {
+                  resolvedFallbackAudioUrl = url.trim();
+                }
+                fallbackAudioUrlReady = true;
+                return resolvedFallbackAudioUrl;
+              },
+              () => {
+                fallbackAudioUrlReady = true;
+                return null;
+              }
+            )
+        : Promise.resolve(resolvedFallbackAudioUrl);
+
+    const fallback = async () => {
+      const remainingMs = Math.max(
+        0,
+        briefTimeoutMs - (Date.now() - generationStartedAt)
+      );
+      if (
+        typeof fallbackAudioUrl === "function" &&
+        !fallbackAudioUrlReady &&
+        remainingMs > 0
+      ) {
+        try {
+          await withTimeout(
+            fallbackAudioUrlPromise,
+            Math.min(150, remainingMs)
+          );
+        } catch {
+          // Keep a slow or unavailable signer from extending the brief cap.
+        }
+      }
+      return {
+        text: buildTemplateBriefText({ pickup, listing }),
+        audioUrl: resolvedFallbackAudioUrl || defaultFallbackAudioUrl(),
+        cached: true,
+      };
+    };
 
     if (typeof briefWriter !== "function") {
       return fallback();
     }
 
+    const abortController = new AbortController();
     try {
+      const remainingMs = Math.max(
+        0,
+        briefTimeoutMs - (Date.now() - generationStartedAt)
+      );
       const result = await withTimeout(
         Promise.resolve().then(() =>
-          briefWriter({ pickup: stripCode(pickup), listing })
+          briefWriter({
+            pickup: stripCode(pickup),
+            listing,
+            signal: abortController.signal,
+          })
         ),
-        briefTimeoutMs
+        remainingMs,
+        abortController
       );
       if (
         !result ||

@@ -133,7 +133,9 @@ describe("VolunteerView dropout and timeline UI (Ticket #6)", () => {
     );
 
     expect(await screen.findByText("Your active pickup")).toBeTruthy();
-    expect(api.getPickup).toHaveBeenCalledWith("pickup-1", undefined);
+    await waitFor(() =>
+      expect(api.getPickup).toHaveBeenCalledWith("pickup-1", undefined)
+    );
     expect(await screen.findByText("Timeline")).toBeTruthy();
     expect(
       screen.getByText("Asha Night Shelter reserved 30 meals.")
@@ -155,5 +157,73 @@ describe("VolunteerView dropout and timeline UI (Ticket #6)", () => {
     await waitFor(() => {
       expect(screen.queryByText("Your active pickup")).toBeNull();
     });
+  });
+});
+
+describe("VolunteerView pickup brief audio (Issue #9)", () => {
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    state.dropped = false;
+  });
+
+  it.each([
+    {
+      name: "cached mock audio",
+      cached: true,
+      audioUrl: "https://audio.example/pickup-brief-fallback.mp3",
+      badge: "Cached fallback",
+    },
+    {
+      name: "live Kajal audio",
+      cached: false,
+      audioUrl: "https://audio.example/pickup-1.mp3?signature=sample",
+      badge: "Live · Kajal",
+    },
+    {
+      name: "brief without an audio URL",
+      cached: true,
+      audioUrl: undefined,
+      badge: "Cached fallback",
+    },
+  ])("renders $name with readable, safe text", async ({ cached, audioUrl, badge }) => {
+    const briefText =
+      "Gate 2 par aaiye; cutoff 18:45 hai.\n" +
+      "Sealed veg boxes check karein. <img src=x onerror=alert(1)>";
+    const api = makeApi({
+      listPickups: async (params = {}) =>
+        params.volunteerId ? [] : [reopenedPickup()],
+      claimPickup: async () => ({
+        pickup: activePickup(),
+        brief: {
+          text: briefText,
+          ...(audioUrl ? { audioUrl } : {}),
+          cached,
+        },
+      }),
+    });
+    const { container } = render(
+      <VolunteerView
+        api={api}
+        profile={PRIYA}
+        openListingCount={0}
+        onImpactChanged={() => undefined}
+      />
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Claim pickup" }));
+
+    expect(await screen.findByText(badge)).toBeTruthy();
+    const renderedText = container.querySelector(".brief-text");
+    expect(renderedText?.textContent).toBe(briefText);
+    expect(container.querySelector(".brief-text img, .brief-text script")).toBeNull();
+
+    const player = container.querySelector("audio");
+    if (audioUrl) {
+      expect(player?.getAttribute("src")).toBe(audioUrl);
+      expect(player?.hasAttribute("controls")).toBe(true);
+    } else {
+      expect(player).toBeNull();
+    }
   });
 });

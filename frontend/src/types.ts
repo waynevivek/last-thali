@@ -148,7 +148,7 @@ export interface PickupDetailResponse {
 
 export interface PickupBrief {
   text: string;
-  audioUrl: string;
+  audioUrl?: string;
   cached: boolean;
 }
 
