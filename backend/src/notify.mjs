@@ -54,3 +54,78 @@ export function buildDropNudgeText({ pickup, nextVolunteer, listing }) {
     "Pehle claim karne wala jeetega!"
   );
 }
+
+// Deterministically pick the next volunteer and dispatch the nudge via
+// Telegram when configured, otherwise log it. Never throws so watchdogs and
+// drop handlers can call it without failing the state transition.
+export async function sendNextVolunteerNudge({
+  pickup,
+  listing,
+  previousVolunteerId,
+  excludedVolunteerIds = [],
+  env = process.env,
+  telegramFetch = (...args) => fetch(...args),
+  logger = console,
+} = {}) {
+  try {
+    const roster = parseVolunteerRoster(env.VOLUNTEER_ROSTER);
+    const nextVolunteer = selectNextVolunteer({
+      roster,
+      droppedVolunteerId: previousVolunteerId,
+      excludedVolunteerIds,
+    });
+    if (!nextVolunteer) return null;
+
+    const text = buildDropNudgeText({ pickup, nextVolunteer, listing });
+    const token =
+      typeof env.TELEGRAM_BOT_TOKEN === "string"
+        ? env.TELEGRAM_BOT_TOKEN.trim()
+        : "";
+    const chatId =
+      typeof env.TELEGRAM_CHAT_ID === "string"
+        ? env.TELEGRAM_CHAT_ID.trim()
+        : "";
+
+    if (token && chatId) {
+      try {
+        const res = await telegramFetch(
+          `https://api.telegram.org/bot${token}/sendMessage`,
+          {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ chat_id: chatId, text }),
+          }
+        );
+        if (res && res.ok === false) {
+          logger.warn?.(
+            "[LastThali nudge] Telegram API returned non-OK status",
+            res.status
+          );
+        }
+      } catch (err) {
+        logger.warn?.(
+          "[LastThali nudge] Telegram send failed",
+          err?.message ?? String(err)
+        );
+      }
+    } else {
+      logger.log(
+        "[LastThali nudge]",
+        JSON.stringify({
+          channel: "console",
+          pickupId: pickup.id,
+          volunteerId: nextVolunteer.id,
+          volunteerName: nextVolunteer.name,
+          text,
+        })
+      );
+    }
+    return { nextVolunteer, text };
+  } catch (err) {
+    logger.warn?.(
+      "[LastThali nudge] failed to dispatch nudge",
+      err?.message ?? String(err)
+    );
+    return null;
+  }
+}

@@ -11,6 +11,10 @@ import {
 import {
   DROP_PICKUP_CONDITION,
   DROP_PICKUP_UPDATE,
+  EXPIRE_LISTING_CONDITION,
+  EXPIRE_PICKUP_CONDITION,
+  WATCHDOG_REOPEN_PICKUP_CONDITION,
+  WATCHDOG_REOPEN_PICKUP_UPDATE,
 } from "./pickupWrites.mjs";
 
 function isConditionalCheckFailed(err) {
@@ -358,6 +362,109 @@ export function createDynamoStore({
     }
   }
 
+  // Watchdog: expire only still-open listings whose cutoff has passed.
+  async function expireListing({ id, now }) {
+    try {
+      await client.send(
+        new UpdateCommand({
+          TableName: listingsTable,
+          Key: { id },
+          ConditionExpression: EXPIRE_LISTING_CONDITION,
+          UpdateExpression: "SET #status = :expired",
+          ExpressionAttributeNames: { "#status": "status" },
+          ExpressionAttributeValues: {
+            ":open": "open",
+            ":expired": "expired",
+            ":now": now,
+          },
+        })
+      );
+      return { ok: true };
+    } catch (err) {
+      if (!isConditionalCheckFailed(err)) throw err;
+      return { ok: false };
+    }
+  }
+
+  // Watchdog: expire non-delivered pickups and append EXPIRED atomically.
+  // The status condition protects Delivered and already-Expired rows.
+  async function expirePickup({ id, now, event }) {
+    try {
+      await client.send(
+        new TransactWriteCommand({
+          TransactItems: [
+            {
+              Update: {
+                TableName: pickupsTable,
+                Key: { id },
+                ConditionExpression: EXPIRE_PICKUP_CONDITION,
+                UpdateExpression:
+                  "SET #status = :expired, version = version + :one, updatedAt = :now",
+                ExpressionAttributeNames: { "#status": "status" },
+                ExpressionAttributeValues: {
+                  ":shelterClaimed": "ShelterClaimed",
+                  ":assigned": "Assigned",
+                  ":enRoute": "EnRoute",
+                  ":pickedUp": "PickedUp",
+                  ":reopened": "Reopened",
+                  ":expired": "Expired",
+                  ":one": 1,
+                  ":now": now,
+                },
+              },
+            },
+            { Put: { TableName: eventsTable, Item: event } },
+          ],
+        })
+      );
+      return { ok: true };
+    } catch (err) {
+      if (err?.name !== "TransactionCanceledException" && !isConditionalCheckFailed(err)) {
+        throw err;
+      }
+      return { ok: false };
+    }
+  }
+
+  // Watchdog: reopen a stalled Assigned/EnRoute pickup using the exact same
+  // REMOVE volunteerId, volunteerName, eta cleanup as volunteer drop (#6),
+  // then append REOPENED_TIMEOUT atomically.
+  async function reopenTimedOutPickup({ id, volunteerId, cutoff, now, event }) {
+    try {
+      await client.send(
+        new TransactWriteCommand({
+          TransactItems: [
+            {
+              Update: {
+                TableName: pickupsTable,
+                Key: { id },
+                ConditionExpression: WATCHDOG_REOPEN_PICKUP_CONDITION,
+                UpdateExpression: WATCHDOG_REOPEN_PICKUP_UPDATE,
+                ExpressionAttributeNames: { "#status": "status" },
+                ExpressionAttributeValues: {
+                  ":volunteerId": volunteerId,
+                  ":assigned": "Assigned",
+                  ":enRoute": "EnRoute",
+                  ":reopened": "Reopened",
+                  ":one": 1,
+                  ":now": now,
+                  ":cutoff": cutoff,
+                },
+              },
+            },
+            { Put: { TableName: eventsTable, Item: event } },
+          ],
+        })
+      );
+      return { ok: true };
+    } catch (err) {
+      if (err?.name !== "TransactionCanceledException" && !isConditionalCheckFailed(err)) {
+        throw err;
+      }
+      return { ok: false };
+    }
+  }
+
   return {
     getListing,
     putListing: async (item) => {
@@ -376,5 +483,8 @@ export function createDynamoStore({
     putEvent,
     listEvents,
     transitionPickupStatus,
+    expireListing,
+    expirePickup,
+    reopenTimedOutPickup,
   };
 }
