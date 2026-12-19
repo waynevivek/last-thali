@@ -223,6 +223,10 @@ async function run(baseUrl, concurrency) {
     if (settled.status === "fulfilled") return settled.value;
     return { status: 0, payload: null, text: formatPayloadStatus(settled.reason), error: settled.reason };
   });
+  for (const [index, result] of volunteerResults.entries()) {
+    const printable = JSON.stringify(result.payload ?? { raw: result.text }).replace(/(https:\/\/[^"?]+)\?[^" ]*/g, "$1?[redacted]");
+    console.log(`volunteer claim ${index + 1}: HTTP ${result.status} ${printable}`);
+  }
 
   const volunteer200 = volunteerResults.filter((result) => result.status === 200);
   const volunteer409 = volunteerResults.filter((result) => result.status === 409);

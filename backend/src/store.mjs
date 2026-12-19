@@ -35,6 +35,24 @@ function transactionConditionFailed(err, index = 0) {
   return codes?.[index] === "ConditionalCheckFailed";
 }
 
+function isTransactionConflict(err) {
+  if (err?.name === "TransactionConflictException") return true;
+  const reasons = err?.CancellationReasons ?? err?.cancellationReasons;
+  if (err?.name === "TransactionCanceledException" && reasons?.some((r) => r?.Code === "TransactionConflict")) return true;
+  return err?.name === "TransactionCanceledException" && /TransactionConflict/.test(String(err.message ?? ""));
+}
+
+async function sendTransactionWithRetry(client, command) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await client.send(command);
+    } catch (err) {
+      if (!isTransactionConflict(err) || attempt >= 2) throw err;
+      await new Promise((resolve) => setTimeout(resolve, 15 + Math.random() * (25 * (attempt + 1))));
+    }
+  }
+}
+
 export function createDynamoStore({
   listingsTable = process.env.LISTINGS_TABLE,
   pickupsTable = process.env.PICKUPS_TABLE,
@@ -70,7 +88,7 @@ export function createDynamoStore({
   // conditional update is the serialization point for concurrent shelters.
   async function reserveListingStock({ id, quantity, now, pickup, event }) {
     try {
-      await client.send(
+      await sendTransactionWithRetry(client,
         new TransactWriteCommand({
           TransactItems: [
             {
@@ -176,7 +194,7 @@ export function createDynamoStore({
   // at most one winner; status must be claimable (ShelterClaimed or Reopened).
   async function claimPickup({ id, volunteerId, volunteerName, eta, now, event }) {
     try {
-      await client.send(
+      await sendTransactionWithRetry(client,
         new TransactWriteCommand({
           TransactItems: [
             {

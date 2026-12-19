@@ -13,7 +13,7 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
 const REGION = process.env.AWS_REGION || "ap-south-1";
 const DEFAULT_MODEL_ID =
-  process.env.BEDROCK_MODEL_ID || "apac.anthropic.claude-3-haiku-20240307-v1:0";
+  process.env.BEDROCK_MODEL_ID || "apac.amazon.nova-micro-v1:0";
 
 function cleanText(value, fallback) {
   return typeof value === "string" && value.trim() ? value.trim() : fallback;

@@ -31,6 +31,7 @@ Globals:
         PICKUPS_TABLE: !Ref PickupsTable
         EVENTS_TABLE: !Ref EventsTable
         AUDIO_BUCKET: !Ref AudioBucket
+        BEDROCK_MODEL_ID: apac.amazon.nova-micro-v1:0
         TELEGRAM_BOT_TOKEN: !Ref TelegramBotToken
         TELEGRAM_CHAT_ID: !Ref TelegramChatId
 
