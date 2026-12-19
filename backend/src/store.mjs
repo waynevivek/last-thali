@@ -5,6 +5,7 @@ import {
   PutCommand,
   QueryCommand,
   ScanCommand,
+  TransactWriteCommand,
   UpdateCommand,
 } from "@aws-sdk/lib-dynamodb";
 
@@ -111,7 +112,7 @@ export function createDynamoStore({
 
   async function getPickup(id) {
     const res = await client.send(
-      new GetCommand({ TableName: pickupsTable, Key: { id } })
+      new GetCommand({ TableName: pickupsTable, Key: { id }, ConsistentRead: true })
     );
     return res.Item ?? null;
   }
@@ -198,6 +199,7 @@ export function createDynamoStore({
       const res = await client.send(
         new ScanCommand({
           TableName: pickupsTable,
+          ConsistentRead: true,
           ...(filters.length
             ? {
                 FilterExpression: filters.join(" AND "),
@@ -215,6 +217,85 @@ export function createDynamoStore({
     } while (startKey);
 
     return items;
+  }
+
+  async function listEvents() {
+    const items = [];
+    let startKey;
+    do {
+      const res = await client.send(
+        new ScanCommand({
+          TableName: eventsTable,
+          ConsistentRead: true,
+          ExclusiveStartKey: startKey,
+        })
+      );
+      items.push(...(res.Items ?? []));
+      startKey = res.LastEvaluatedKey;
+    } while (startKey);
+    return items;
+  }
+
+  // The status change and its event are one transaction, so a successful
+  // handoff cannot be counted without its persisted timeline event (or vice versa).
+  async function transitionPickupStatus({
+    id,
+    actorId,
+    role,
+    status,
+    code,
+    now,
+    event,
+  }) {
+    const ownerCondition =
+      role === "volunteer" ? "volunteerId = :actorId" : "shelterId = :actorId";
+    const conditionByTarget = {
+      EnRoute: "#status = :assigned",
+      PickedUp: "#status IN (:assigned, :enRoute)",
+      Delivered: "#status = :pickedUp AND code = :code",
+    };
+    const expressionValues = {
+      ":target": status,
+      ":actorId": actorId,
+      ":one": 1,
+      ":now": now,
+    };
+    if (status === "EnRoute") expressionValues[":assigned"] = "Assigned";
+    if (status === "PickedUp") {
+      expressionValues[":assigned"] = "Assigned";
+      expressionValues[":enRoute"] = "EnRoute";
+    }
+    if (status === "Delivered") {
+      expressionValues[":pickedUp"] = "PickedUp";
+      expressionValues[":code"] = code;
+    }
+
+    try {
+      await client.send(
+        new TransactWriteCommand({
+          TransactItems: [
+            {
+              Update: {
+                TableName: pickupsTable,
+                Key: { id },
+                ConditionExpression: `${conditionByTarget[status]} AND ${ownerCondition}`,
+                UpdateExpression:
+                  "SET #status = :target, updatedAt = :now, version = version + :one",
+                ExpressionAttributeNames: { "#status": "status" },
+                ExpressionAttributeValues: expressionValues,
+              },
+            },
+            { Put: { TableName: eventsTable, Item: event } },
+          ],
+        })
+      );
+      return { ok: true, pickup: await getPickup(id) };
+    } catch (err) {
+      if (err?.name !== "TransactionCanceledException" && !isConditionalCheckFailed(err)) {
+        throw err;
+      }
+      return { ok: false, pickup: await getPickup(id) };
+    }
   }
 
   async function putEvent(item) {
@@ -239,5 +320,7 @@ export function createDynamoStore({
     listPickups,
     claimPickup,
     putEvent,
+    listEvents,
+    transitionPickupStatus,
   };
 }

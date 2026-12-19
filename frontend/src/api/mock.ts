@@ -8,6 +8,7 @@ import {
   type ListingDraft,
   type ListingStatus,
   type MediaFormat,
+  type ImpactStats,
   type Pickup,
   type PickupStatus,
   type ShelterClaimRequest,
@@ -16,6 +17,7 @@ import {
   type VolunteerClaimRequest,
   type VolunteerClaimResponse,
   type VolunteerPickup,
+  type UpdatePickupStatusRequest,
   type VoiceJobResponse,
   type VoiceReadyJob,
   type VoiceStartRequest,
@@ -31,6 +33,32 @@ const FALLBACK_BRIEF_AUDIO_URL =
   "https://last-thali-audio.s3.ap-south-1.amazonaws.com/briefs/pickup-brief-fallback.mp3";
 const MEDIA_FORMATS = new Set<MediaFormat>(["webm", "mp4", "wav", "ogg"]);
 const MAX_VOICE_AUDIO_BYTES = 4 * 1024 * 1024;
+const STATUS_EVENT_BY_TARGET = {
+  EnRoute: "EN_ROUTE",
+  PickedUp: "PICKED_UP",
+  Delivered: "DELIVERED",
+} as const;
+
+function canTransition(current: PickupStatus, target: UpdatePickupStatusRequest["status"]): boolean {
+  if (target === "EnRoute") return current === "Assigned";
+  if (target === "PickedUp") return current === "Assigned" || current === "EnRoute";
+  return current === "PickedUp";
+}
+
+function calculateImpact(pickups: ShelterPickup[], events: MockEvent[]): ImpactStats {
+  const delivered = pickups.filter((pickup) => pickup.status === "Delivered");
+  const reroutes = new Set(
+    events
+      .filter((event) => event.type === "DROPPED" || event.type === "REOPENED_TIMEOUT")
+      .map((event) => `${event.pickupId}#${event.sk}`)
+  );
+  return {
+    mealsRescued: delivered.reduce((sum, pickup) => sum + pickup.quantity, 0),
+    sheltersServed: new Set(delivered.map((pickup) => pickup.shelterId).filter(Boolean)).size,
+    pickupsCompleted: delivered.length,
+    reroutes: reroutes.size,
+  };
+}
 
 function buildTemplateBriefText(pickup: { quantity: number }, listing: Listing | null): string {
   const address = listing?.address?.trim() || "caterer pickup address";
@@ -448,6 +476,66 @@ export function createMockApi({
       };
 
       return { pickup: stripCode(pickup), brief };
+    },
+
+    async updatePickupStatus(
+      pickupId: string,
+      input: UpdatePickupStatusRequest
+    ): Promise<Pickup> {
+      if (
+        !input.actorId?.trim() ||
+        (input.role !== "volunteer" && input.role !== "shelter") ||
+        !Object.hasOwn(STATUS_EVENT_BY_TARGET, input.status)
+      ) {
+        throw new ApiError(400, "VALIDATION_ERROR", "actorId, role, and target status are required.");
+      }
+
+      const pickups = readPickups(storage);
+      const pickup = pickups.find((item) => item.id === pickupId);
+      if (!pickup) throw new ApiError(404, "NOT_FOUND", "Pickup not found.");
+
+      const actorId = input.actorId.trim();
+      const ownsPickup = input.role === "volunteer"
+        ? pickup.volunteerId === actorId
+        : pickup.shelterId === actorId;
+      if (!ownsPickup) {
+        throw new ApiError(409, "NOT_OWNER", "Caller does not own this pickup.", {
+          status: pickup.status,
+        });
+      }
+      if (!canTransition(pickup.status, input.status)) {
+        throw new ApiError(409, "INVALID_TRANSITION", "Pickup status cannot move to that step.", {
+          status: pickup.status,
+        });
+      }
+      if (input.status === "Delivered" && input.code !== pickup.code) {
+        throw new ApiError(409, "INVALID_CODE", "The delivery code does not match.", {
+          status: pickup.status,
+        });
+      }
+
+      const at = now();
+      pickup.status = input.status;
+      pickup.updatedAt = at;
+      pickup.version = (pickup.version ?? 1) + 1;
+      writePickups(storage, pickups);
+      writeEvents(storage, [
+        ...readEvents(storage),
+        {
+          pickupId,
+          sk: `${at}#${newId()}`,
+          type: STATUS_EVENT_BY_TARGET[input.status],
+          actor: actorId,
+          message: `${input.role === "volunteer" ? "Volunteer" : "Shelter"} marked pickup ${input.status}.`,
+          at,
+        },
+      ]);
+
+      return input.role === "volunteer" ? stripCode(pickup) : pickup;
+    },
+
+    async getImpact(): Promise<ImpactStats> {
+      return calculateImpact(readPickups(storage), readEvents(storage));
     },
 
     async startVoiceJob(input: VoiceStartRequest): Promise<VoiceStartResponse> {

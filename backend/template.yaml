@@ -182,6 +182,18 @@ Resources:
             ApiId: !Ref HttpApi
             Path: /voice/{jobId}
             Method: GET
+        UpdatePickupStatus:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /pickups/{id}/status
+            Method: POST
+        GetImpact:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /impact
+            Method: GET
 
 Outputs:
   ApiBaseUrl:

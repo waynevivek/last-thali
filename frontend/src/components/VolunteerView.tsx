@@ -43,12 +43,14 @@ interface VolunteerViewProps {
   api: LastThaliApi;
   profile: DemoProfile;
   openListingCount: number;
+  onImpactChanged: () => void;
 }
 
 export function VolunteerView({
   api,
   profile,
   openListingCount,
+  onImpactChanged,
 }: VolunteerViewProps) {
   const [claimable, setClaimable] = useState<VolunteerPickup[]>([]);
   const [myPickup, setMyPickup] = useState<VolunteerPickup | null>(null);
@@ -60,6 +62,9 @@ export function VolunteerView({
   const [formError, setFormError] = useState<string | null>(null);
   const [claimingId, setClaimingId] = useState<string | null>(null);
   const [conflict, setConflict] = useState<ConflictState | null>(null);
+  const [deliveryCode, setDeliveryCode] = useState("");
+  const [statusBusy, setStatusBusy] = useState(false);
+  const [statusError, setStatusError] = useState<string | null>(null);
 
   const loadPickups = useCallback(async () => {
     setLoading(true);
@@ -156,6 +161,47 @@ export function VolunteerView({
     }
   }
 
+  async function advanceStatus(status: "EnRoute" | "PickedUp" | "Delivered") {
+    if (!myPickup || statusBusy) return;
+    setStatusBusy(true);
+    setStatusError(null);
+    setNotice(null);
+    try {
+      const updated = await api.updatePickupStatus(myPickup.id, {
+        actorId: profile.id,
+        role: "volunteer",
+        status,
+        ...(status === "Delivered" ? { code: deliveryCode } : {}),
+      });
+      setMyPickup(status === "Delivered" ? null : updated as VolunteerPickup);
+      setDeliveryCode("");
+      setNotice(
+        status === "Delivered"
+          ? "Delivery confirmed. This pickup is now complete."
+          : `Pickup status updated to ${status}.`
+      );
+      onImpactChanged();
+      void loadPickups();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        if (err.code === "INVALID_CODE") {
+          setStatusError("INVALID_CODE — that 4-digit code does not match. Check with the shelter and try again.");
+        } else if (err.code === "INVALID_TRANSITION") {
+          setStatusError("INVALID_TRANSITION — this pickup has moved to another status. Refresh and continue from the current step.");
+        } else if (err.code === "NOT_OWNER") {
+          setStatusError("NOT_OWNER — this pickup is assigned to another volunteer.");
+        } else {
+          setStatusError(err.message);
+        }
+        void loadPickups();
+      } else {
+        setStatusError(err instanceof Error ? err.message : "Could not update pickup status.");
+      }
+    } finally {
+      setStatusBusy(false);
+    }
+  }
+
   return (
     <section className="stack">
       <div className="card stack">
@@ -205,6 +251,58 @@ export function VolunteerView({
           <p className="address">
             {myPickup.quantity} meals · {myPickup.shelterName}
           </p>
+
+          <div className="handoff-controls" aria-label="Pickup handoff steps">
+            {myPickup.status === "Assigned" && (
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={statusBusy}
+                onClick={() => void advanceStatus("EnRoute")}
+              >
+                {statusBusy ? "Updating…" : "Start trip"}
+              </button>
+            )}
+            {myPickup.status === "EnRoute" && (
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={statusBusy}
+                onClick={() => void advanceStatus("PickedUp")}
+              >
+                {statusBusy ? "Updating…" : "Picked up"}
+              </button>
+            )}
+            {myPickup.status === "PickedUp" && (
+              <>
+                <label className="field delivery-code-field">
+                  <span>Enter the shelter’s 4-digit delivery code</span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={4}
+                    pattern="[0-9]{4}"
+                    value={deliveryCode}
+                    onChange={(e) => {
+                      setDeliveryCode(e.target.value.replace(/\D/g, "").slice(0, 4));
+                      setStatusError(null);
+                    }}
+                    aria-label="4-digit delivery code"
+                  />
+                </label>
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={statusBusy || deliveryCode.length !== 4}
+                  onClick={() => void advanceStatus("Delivered")}
+                >
+                  {statusBusy ? "Confirming…" : "Confirm delivered"}
+                </button>
+              </>
+            )}
+            {statusError && <div className="alert alert-error" role="alert">{statusError}</div>}
+          </div>
 
           {brief && (
             <div className="brief-box">

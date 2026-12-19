@@ -9,6 +9,7 @@ import {
   validateVolunteerClaim,
 } from "./validation.mjs";
 import { createVoiceController } from "./voice.mjs";
+import { createHandoffController, matchStatusPath } from "./handoff.mjs";
 
 const CLAIM_PATH = /^\/listings\/([^/]+)\/claims$/;
 const PICKUP_CLAIM_PATH = /^\/pickups\/([^/]+)\/claim$/;
@@ -76,6 +77,7 @@ export function createApp({
     now,
     newId,
   });
+  const handoff = createHandoffController({ store, now, newId });
 
   async function handleCreateListing(body) {
     const createdAt = now();
@@ -372,6 +374,14 @@ export function createApp({
 
       if (method === "GET" && path === "/pickups") {
         return handleListPickups(query);
+      }
+
+      const statusMatch = method === "POST" ? matchStatusPath(path) : null;
+      if (statusMatch) {
+        return handoff.updateStatus(decodeURIComponent(statusMatch[1]), body);
+      }
+      if (method === "GET" && path === "/impact") {
+        return handoff.getImpact();
       }
 
       if (method === "POST" && path === "/voice/start") {
