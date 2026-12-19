@@ -107,6 +107,63 @@ body {
   margin-bottom: 16px;
 }
 
+.impact-strip {
+  margin: 0 0 16px;
+  padding: 12px 14px;
+  border: 1px solid #fed7aa;
+  border-radius: 14px;
+  background: linear-gradient(115deg, #fff7ed, #ffffff 72%);
+}
+
+.impact-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.impact-heading strong {
+  font-size: 0.88rem;
+  color: var(--accent);
+}
+
+.impact-heading span,
+.impact-error {
+  color: var(--ink-muted);
+  font-size: 0.72rem;
+}
+
+.impact-items {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.impact-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.impact-item strong {
+  font-size: 1.08rem;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+
+.impact-item span {
+  color: var(--ink-muted);
+  font-size: 0.66rem;
+  line-height: 1.25;
+}
+
+.impact-error {
+  display: block;
+  margin-top: 8px;
+  color: var(--danger);
+}
+
 .profile-select {
   display: flex;
   flex-direction: column;
@@ -660,6 +717,27 @@ body {
   gap: 12px;
 }
 
+.reservation-handoff {
+  align-items: center;
+}
+
+.pickup-status-badge {
+  display: inline-flex;
+  margin-top: 8px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 0.75rem;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+
+.pickup-status-badge.status-delivered {
+  background: var(--safe-soft);
+  color: var(--safe);
+}
+
 .code-box {
   display: flex;
   flex-direction: column;
@@ -679,10 +757,28 @@ body {
 }
 
 .code-box strong {
-  font-size: 1.5rem;
-  letter-spacing: 0.16em;
+  font-size: 1.9rem;
+  letter-spacing: 0.2em;
   font-variant-numeric: tabular-nums;
   color: var(--accent);
+}
+
+.handoff-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #fffdfb;
+}
+
+.delivery-code-field input {
+  max-width: 180px;
+  font-size: 1.25rem;
+  font-weight: 800;
+  letter-spacing: 0.25em;
+  font-variant-numeric: tabular-nums;
 }
 
 .claim-btn {
@@ -723,6 +819,11 @@ body {
 }
 
 @media (max-width: 440px) {
+  .impact-items {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 10px;
+  }
+
   .row-2 {
     grid-template-columns: 1fr;
   }
@@ -734,5 +835,10 @@ body {
   .reservation {
     flex-direction: column;
     align-items: flex-start;
+  }
+
+  .reservation-handoff {
+    flex-direction: row;
+    align-items: center;
   }
 }

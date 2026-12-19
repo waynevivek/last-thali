@@ -157,6 +157,20 @@ export interface VolunteerClaimResponse {
   brief: PickupBrief;
 }
 
+export interface UpdatePickupStatusRequest {
+  actorId: string;
+  role: "volunteer" | "shelter";
+  status: "EnRoute" | "PickedUp" | "Delivered";
+  code?: string;
+}
+
+export interface ImpactStats {
+  mealsRescued: number;
+  sheltersServed: number;
+  pickupsCompleted: number;
+  reroutes: number;
+}
+
 export interface ClaimConflictDetails {
   error: "ALREADY_CLAIMED" | "INVALID_STATUS" | string;
   winner: { volunteerId: string; name: string } | null;
@@ -281,6 +295,11 @@ export interface LastThaliApi {
     pickupId: string,
     params?: { shelterId?: string }
   ): Promise<PickupDetailResponse>;
+  updatePickupStatus(
+    pickupId: string,
+    input: UpdatePickupStatusRequest
+  ): Promise<Pickup>;
+  getImpact(): Promise<ImpactStats>;
   startVoiceJob(input: VoiceStartRequest): Promise<VoiceStartResponse>;
   getVoiceJob(jobId: string): Promise<VoiceJobResponse>;
 }

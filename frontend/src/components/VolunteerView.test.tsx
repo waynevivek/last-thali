@@ -93,6 +93,15 @@ function makeApi(overrides: Partial<LastThaliApi> = {}): LastThaliApi {
         events: EVENTS,
       })
     ),
+    updatePickupStatus: async () => {
+      throw new Error("not used in this test");
+    },
+    getImpact: async () => ({
+      mealsRescued: 0,
+      sheltersServed: 0,
+      pickupsCompleted: 0,
+      reroutes: 0,
+    }),
     startVoiceJob: async () => {
       throw new Error("not used in this test");
     },
@@ -115,7 +124,12 @@ describe("VolunteerView dropout and timeline UI (Ticket #6)", () => {
   it("shows the Events timeline from GET /pickups/{id} and drops an active pickup", async () => {
     const api = makeApi();
     render(
-      <VolunteerView api={api} profile={PRIYA} openListingCount={0} />
+      <VolunteerView
+        api={api}
+        profile={PRIYA}
+        openListingCount={0}
+        onImpactChanged={() => undefined}
+      />
     );
 
     expect(await screen.findByText("Your active pickup")).toBeTruthy();

@@ -72,6 +72,18 @@ export function ShelterFeed({
     void loadPickups();
   }, [loadPickups]);
 
+  useEffect(() => {
+    const interval = window.setInterval(() => void loadPickups(), 5000);
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === "last-thali:mock-pickups") void loadPickups();
+    };
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, [loadPickups]);
+
   function handleRefresh() {
     onRefresh();
     void loadPickups();
@@ -184,8 +196,15 @@ export function ShelterFeed({
               <div>
                 <strong>{pickup.quantity} meals reserved</strong>
                 <p className="muted">
-                  {pickup.status} · pickup {pickup.id.slice(0, 8)}
+                  Pickup {pickup.id.slice(0, 8)}
                 </p>
+                <span
+                  className={`pickup-status-badge status-${pickup.status.toLowerCase()}`}
+                  role="status"
+                  aria-live="polite"
+                >
+                  {pickup.status}
+                </span>
               </div>
               <div className="code-box">
                 <span>Delivery code</span>

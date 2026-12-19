@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createApiClient } from "./api/client";
 import { CatererView } from "./components/CatererView";
+import { ImpactStrip } from "./components/ImpactStrip";
 import { ShelterFeed } from "./components/ShelterFeed";
 import { VolunteerView } from "./components/VolunteerView";
 import { profilesForRole } from "./profiles";
@@ -9,7 +10,7 @@ import {
   loadTabProfile,
   saveTabProfile,
 } from "./session";
-import type { DemoProfile, Listing, Role } from "./types";
+import type { DemoProfile, ImpactStats, Listing, Role } from "./types";
 
 const ROLES: { id: Role; label: string }[] = [
   { id: "caterer", label: "Caterer" },
@@ -23,6 +24,8 @@ export function App() {
   const [listings, setListings] = useState<Listing[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [impact, setImpact] = useState<ImpactStats | null>(null);
+  const [impactError, setImpactError] = useState<string | null>(null);
 
   const refreshFeed = useCallback(async () => {
     setLoading(true);
@@ -41,9 +44,33 @@ export function App() {
     }
   }, [api, profile.lat, profile.lng]);
 
+  const refreshImpact = useCallback(async () => {
+    try {
+      setImpact(await api.getImpact());
+      setImpactError(null);
+    } catch (err) {
+      setImpactError(err instanceof Error ? err.message : "Could not load impact.");
+    }
+  }, [api]);
+
   useEffect(() => {
     void refreshFeed();
   }, [refreshFeed]);
+
+  useEffect(() => {
+    void refreshImpact();
+    const interval = window.setInterval(() => void refreshImpact(), 5000);
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === "last-thali:mock-pickups" || e.key === "last-thali:mock-events") {
+        void refreshImpact();
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, [refreshImpact]);
 
   // Sync mock-mode listings posted in another tab on the same laptop.
   useEffect(() => {
@@ -112,6 +139,8 @@ export function App() {
         <span className="session-hint">Stored in sessionStorage per tab</span>
       </section>
 
+      <ImpactStrip stats={impact} error={impactError} />
+
       <main className="main">
         {profile.role === "caterer" && (
           <CatererView
@@ -136,6 +165,7 @@ export function App() {
             api={api}
             profile={profile}
             openListingCount={listings.length}
+            onImpactChanged={() => void refreshImpact()}
           />
         )}
       </main>

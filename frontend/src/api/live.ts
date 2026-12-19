@@ -4,6 +4,7 @@ import {
   type CreateListingRequest,
   type DropPickupRequest,
   type DropPickupResponse,
+  type ImpactStats,
   type LastThaliApi,
   type ListPickupsParams,
   type Listing,
@@ -14,6 +15,7 @@ import {
   type ShelterClaimResponse,
   type VolunteerClaimRequest,
   type VolunteerClaimResponse,
+  type UpdatePickupStatusRequest,
   type VoiceJobResponse,
   type VoiceStartRequest,
   type VoiceStartResponse,
@@ -142,6 +144,29 @@ export function createLiveApi(baseUrl: string): LastThaliApi {
       );
       if (!res.ok) throw await parseError(res);
       return (await res.json()) as PickupDetailResponse;
+    },
+
+    async updatePickupStatus(
+      pickupId: string,
+      input: UpdatePickupStatusRequest
+    ): Promise<Pickup> {
+      const res = await fetch(
+        `${normalizedBase}/pickups/${encodeURIComponent(pickupId)}/status`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(input),
+        }
+      );
+      if (!res.ok) throw await parseError(res);
+      const data = (await res.json()) as { pickup: Pickup };
+      return data.pickup;
+    },
+
+    async getImpact(): Promise<ImpactStats> {
+      const res = await fetch(`${normalizedBase}/impact`);
+      if (!res.ok) throw await parseError(res);
+      return (await res.json()) as ImpactStats;
     },
 
     async startVoiceJob(input: VoiceStartRequest): Promise<VoiceStartResponse> {
