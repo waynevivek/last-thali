@@ -218,6 +218,51 @@ Resources:
             Path: /impact
             Method: GET
 
+  # Minute watchdog Lambda: expires past-cutoff listings/pickups and reopens
+  # stalled Assigned/EnRoute pickups past eta + grace.
+  WatchdogFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: watchdog.handler
+      Timeout: 26
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ListingsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref PickupsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref EventsTable
+
+  WatchdogScheduleRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: InvokeWatchdogFunction
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt WatchdogFunction.Arn
+
+  WatchdogSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      ScheduleExpression: rate(1 minute)
+      FlexibleTimeWindow:
+        Mode: "OFF"
+      Target:
+        Arn: !GetAtt WatchdogFunction.Arn
+        RoleArn: !GetAtt WatchdogScheduleRole.Arn
+
 Outputs:
   ApiBaseUrl:
     Description: Base URL for the LastThali HTTP API in ap-south-1
