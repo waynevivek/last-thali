@@ -282,6 +282,8 @@ describe("LastThali dropout re-route and timeline (Ticket #6)", () => {
     assert.match(nudgeLog, /volunteer-arjun/);
     assert.match(nudgeLog, /Arjun/);
     assert.match(nudgeLog, /30 meals/);
+    assert.match(nudgeLog, /Cutoff 12:15 AM IST\./);
+    assert.equal(nudgeLog.includes("2026-12-18T18:45:00.000Z"), false);
     assert.equal(nudgeLog.includes(CODE), false);
 
     // The crucial re-claim: Arjun succeeds because volunteerId was removed.

@@ -1,4 +1,5 @@
 import type { StorageLike } from "../session";
+import { formatIstTimeLabel } from "../formatTime";
 import {
   ApiError,
   type CreateListingRequest,
@@ -68,7 +69,9 @@ function calculateImpact(pickups: ShelterPickup[], events: MockEvent[]): ImpactS
 function buildTemplateBriefText(pickup: { quantity: number }, listing: Listing | null): string {
   const address = listing?.address?.trim() || "caterer pickup address";
   const gate = listing?.gateNote?.trim() ? ` ${listing.gateNote.trim()}.` : "";
-  const cutoff = listing?.pickupBy ? ` Cutoff ${listing.pickupBy}.` : "";
+  const cutoff = listing?.pickupBy
+    ? ` Cutoff ${formatIstTimeLabel(listing.pickupBy, "unknown")}.`
+    : "";
   return (
     `Aapko ${pickup.quantity} sealed veg meals ${address} se lene hain.${gate}\n` +
     `Sealed veg aur prepared-time checklist check karo; shelter par 4-digit code se handoff confirm karo.${cutoff}`
@@ -430,9 +433,10 @@ export function createMockApi({
             }
           : null;
         const message = winner
-          ? `Too late: ${winner.name} already claimed this pickup, ETA ${
-              pickup.eta ?? "unknown"
-            }.`
+          ? `Too late: ${winner.name} already claimed this pickup, ETA ${formatIstTimeLabel(
+              pickup.eta,
+              "unknown"
+            )}.`
           : `Pickup cannot be claimed in status ${pickup.status}.`;
         throw new ApiError(
           409,
@@ -460,7 +464,10 @@ export function createMockApi({
         sk: `${at}#${newId()}`,
         type: "VOLUNTEER_CLAIMED",
         actor: volunteerId,
-        message: `${volunteerName} claimed pickup, ETA ${eta}.`,
+        message: `${volunteerName} claimed pickup, ETA ${formatIstTimeLabel(
+          eta,
+          "unknown"
+        )}.`,
         at,
       };
       writeEvents(storage, [...readEvents(storage), event]);

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { formatIstTime } from "../formatTime";
 import {
   ApiError,
   type DemoProfile,
@@ -10,10 +11,7 @@ import { PickupTimeline } from "./PickupTimeline";
 
 function formatCutoff(iso: string): string {
   const diffMin = Math.round((Date.parse(iso) - Date.now()) / 60_000);
-  const time = new Date(iso).toLocaleTimeString([], {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  const time = `${formatIstTime(iso)} IST`;
   if (diffMin <= 0) return `Closed (${time})`;
   if (diffMin < 60) return `In ${diffMin} min · ${time}`;
   const hrs = Math.floor(diffMin / 60);

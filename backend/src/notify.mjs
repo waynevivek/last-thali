@@ -1,3 +1,5 @@
+import { formatIstTimeLabel } from "./timeFormat.mjs";
+
 const DEFAULT_ROSTER = [
   { id: "volunteer-priya", name: "Priya" },
   { id: "volunteer-arjun", name: "Arjun" },
@@ -47,7 +49,9 @@ export function selectNextVolunteer({
 
 export function buildDropNudgeText({ pickup, nextVolunteer, listing }) {
   const address = listing?.address?.trim() || "the caterer pickup point";
-  const cutoff = listing?.pickupBy ? ` Cutoff ${listing.pickupBy}.` : "";
+  const cutoff = listing?.pickupBy
+    ? ` Cutoff ${formatIstTimeLabel(listing.pickupBy, "unknown")}.`
+    : "";
   return (
     `LastThali nudge: ${nextVolunteer.name}, pickup #${String(pickup.id).slice(0, 8)} ` +
     `(${pickup.quantity} meals, ${pickup.shelterName}) is open again near ${address}.${cutoff} ` +

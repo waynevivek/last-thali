@@ -176,6 +176,109 @@ describe("CatererView voice fallback UI (Ticket #8)", () => {
     expect(screen.getByLabelText(/Food description/i)).toBeTruthy();
   });
 
+  it("makes live browser speech the primary voice action and demotes the Transcribe recorder", async () => {
+    const api = makeApi();
+    vi.mocked(api.startVoiceJob).mockResolvedValueOnce({
+      jobId: "job-live",
+      status: "processing",
+    });
+    vi.mocked(api.getVoiceJob).mockResolvedValueOnce({
+      jobId: "job-live",
+      status: "ready",
+      transcript: "80 veg thali pickup by 7 pm at Gate 2",
+      draft: {
+        foodType: "Veg thali",
+        quantity: 80,
+        preparedAt: "2026-12-18T16:30:00.000Z",
+        pickupBy: "2026-12-18T18:45:00.000Z",
+        address: "Gate 2",
+        gateNote: "Ask for Ramesh",
+        lat: 28.7041,
+        lng: 77.1025,
+        veg: true,
+        sealed: true,
+      },
+      confidence: { foodType: 0.9, quantity: 0.9 },
+      lowConfidenceFields: [],
+      source: "voice",
+    });
+
+    const recognitions: FakeSpeechRecognition[] = [];
+    class FakeSpeechRecognition {
+      lang = "";
+      interimResults = false;
+      onresult:
+        | ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void)
+        | null = null;
+      onerror: (() => void) | null = null;
+      onend: (() => void) | null = null;
+      start() {
+        recognitions.push(this);
+      }
+      stop() {}
+    }
+    const speechWindow = window as unknown as {
+      SpeechRecognition?: new () => FakeSpeechRecognition;
+      webkitSpeechRecognition?: new () => FakeSpeechRecognition;
+    };
+    const originalSpeech = speechWindow.SpeechRecognition;
+    const originalWebkit = speechWindow.webkitSpeechRecognition;
+    speechWindow.SpeechRecognition = FakeSpeechRecognition;
+    delete speechWindow.webkitSpeechRecognition;
+
+    try {
+      render(
+        <CatererView
+          api={api}
+          profile={DEMO_PROFILES[0]}
+          onCreated={vi.fn()}
+        />
+      );
+
+      const liveButton = screen.getByRole("button", {
+        name: /Speak live \(Hinglish\)/i,
+      });
+      expect(liveButton.className).toContain("btn-primary");
+      expect(
+        screen.getByText(
+          "Requires AWS Transcribe — blocked on Starter accounts"
+        )
+      ).toBeTruthy();
+      const recordButton = screen.getByRole("button", {
+        name: /Record 15s voice note/i,
+      });
+      expect(recordButton.className).toContain("btn-secondary");
+
+      fireEvent.click(liveButton);
+      expect(recognitions[0]?.lang).toBe("hi-IN");
+
+      await act(async () => {
+        recognitions[0]?.onresult?.({
+          results: [[{ transcript: "80 veg thali pickup by 7 pm at Gate 2" }]],
+        });
+        await Promise.resolve();
+      });
+
+      expect(api.startVoiceJob).toHaveBeenCalledWith({
+        transcript: "80 veg thali pickup by 7 pm at Gate 2",
+        catererId: "caterer-sharma",
+      });
+      expect(api.startVoiceJob).not.toHaveBeenCalledWith(
+        expect.objectContaining({ audioBase64: expect.any(String) })
+      );
+      await waitFor(() =>
+        expect(
+          screen.getByText("80 veg thali pickup by 7 pm at Gate 2")
+        ).toBeTruthy()
+      );
+    } finally {
+      if (originalSpeech) speechWindow.SpeechRecognition = originalSpeech;
+      else delete speechWindow.SpeechRecognition;
+      if (originalWebkit) speechWindow.webkitSpeechRecognition = originalWebkit;
+      else delete speechWindow.webkitSpeechRecognition;
+    }
+  });
+
   it("persists and restores caterer fields, safety checks, and listing source by profile", async () => {
     const profile = DEMO_PROFILES[0];
     const key = `last-thali:caterer-draft:${profile.id}`;

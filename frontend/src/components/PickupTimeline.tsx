@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { formatIstTimeLabel } from "../formatTime";
 import { DEMO_PROFILES } from "../profiles";
 import type { LastThaliApi, PickupEvent } from "../types";
 
@@ -14,12 +15,7 @@ const EVENT_LABELS: Record<string, string> = {
 };
 
 function formatEventTime(at: string): string {
-  const ms = Date.parse(at);
-  if (!Number.isFinite(ms)) return at;
-  return new Date(ms).toLocaleTimeString([], {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return formatIstTimeLabel(at, at);
 }
 
 function formatActor(actor: string): string {

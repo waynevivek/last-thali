@@ -207,7 +207,9 @@ describe("LastThali volunteer claim race (Ticket #4)", () => {
     assert.match(res.body.brief.text, /30 sealed veg meals/);
     assert.match(res.body.brief.text, /Royal Orchid Lawn/);
     assert.match(res.body.brief.text, /Ask for Ramesh/);
+    assert.match(res.body.brief.text, /Cutoff 12:15 AM IST\./);
     assert.match(res.body.brief.text, /4-digit code/);
+    assert.equal(res.body.brief.text.includes("2026-12-18T18:45:00.000Z"), false);
     assert.equal(JSON.stringify(res.body.brief).includes(CODE), false);
 
     // Server still stores the code and appended the VOLUNTEER_CLAIMED event.
@@ -220,6 +222,8 @@ describe("LastThali volunteer claim race (Ticket #4)", () => {
     assert.equal(volunteerEvents[0].actor, "volunteer-priya");
     assert.equal(volunteerEvents[0].at, NOW);
     assert.match(volunteerEvents[0].sk, new RegExp(`^${NOW}#`));
+    assert.match(volunteerEvents[0].message, /ETA 11:05 PM IST\./);
+    assert.equal(volunteerEvents[0].message.includes(ETA), false);
     assert.equal(store.events.length, 2);
 
     // Owning shelter can still see its code after the volunteer claims.
@@ -267,6 +271,8 @@ describe("LastThali volunteer claim race (Ticket #4)", () => {
       assert.equal(loss.body.eta, ETA);
       assert.equal(loss.body.status, "Assigned");
       assert.match(loss.body.message, /Too late:/);
+      assert.match(loss.body.message, /ETA 11:05 PM IST\./);
+      assert.equal(loss.body.message.includes(ETA), false);
       assert.match(loss.body.message, new RegExp(winner.volunteerName));
       assert.equal("code" in loss.body, false);
       assert.equal(JSON.stringify(loss.body).includes(CODE), false);
@@ -402,22 +408,19 @@ describe("LastThali volunteer claim race (Ticket #4)", () => {
     assert.equal(received.listing.address, "Royal Orchid Lawn, Gate 2, Rohini");
   });
 
-  it("returns a cached 200 brief on Bedrock, Polly, S3, or bucket configuration errors", async () => {
-    for (const failingService of ["bedrock", "polly", "s3", "bucket"]) {
+  it("returns a cached 200 brief on Polly, S3, or bucket configuration errors", async () => {
+    for (const failingService of ["polly", "s3", "bucket"]) {
       const briefWriter = createAwsBriefWriter({
         bucket: failingService === "bucket" ? "" : "last-thali-audio",
         bedrockClient: {
           async send() {
-            if (failingService === "bedrock") {
-              throw new Error("Bedrock access denied");
-            }
             return {
               output: {
                 message: {
                   content: [
                     {
                       text:
-                        "Gate 2 par aaiye; cutoff 18:45 hai.\n" +
+                        "Gate 2 par aaiye; cutoff 12:15 AM IST hai.\n" +
                         "Sealed veg boxes check karein aur code confirm karein.",
                     },
                   ],
@@ -460,6 +463,48 @@ describe("LastThali volunteer claim race (Ticket #4)", () => {
       }
       assert.match(response.body.brief.text, /sealed veg meals/);
     }
+  });
+
+  it("still returns live Polly audio for the deterministic brief when Bedrock fails", async () => {
+    let pollyCalls = 0;
+    const briefWriter = createAwsBriefWriter({
+      bucket: "last-thali-audio",
+      bedrockClient: {
+        async send() {
+          throw new Error("Operation not allowed");
+        },
+      },
+      pollyClient: {
+        async send() {
+          pollyCalls += 1;
+          return { AudioStream: Buffer.from("mp3") };
+        },
+      },
+      s3Client: { async send() { return {}; } },
+      signGetObjectUrl: async (_client, command) =>
+        `https://audio.example/${command.input.Key}`,
+    });
+    const { app } = makeApp({
+      briefWriter,
+      fallbackAudioUrl: briefWriter.fallbackAudioUrl,
+    });
+    const { pickup } = await seedPickup(app);
+
+    const response = await postVolunteerClaim(app, pickup.id, PRIYA);
+
+    assert.equal(response.status, 200);
+    assert.equal(pollyCalls, 1);
+    assert.equal(response.body.brief.cached, false);
+    assert.match(response.body.brief.audioUrl, /\/briefs\/.+\.mp3$/);
+    assert.equal(
+      response.body.brief.audioUrl.includes("pickup-brief-fallback"),
+      false
+    );
+    assert.match(response.body.brief.text, /Cutoff 12:15 AM IST\./);
+    assert.equal(
+      response.body.brief.text.includes("2026-12-18T18:45:00.000Z"),
+      false
+    );
   });
 
   it("returns a cached brief at the default 4-second cap and aborts the live writer", async () => {

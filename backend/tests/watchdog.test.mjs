@@ -337,7 +337,8 @@ describe("LastThali minute watchdog (Ticket #10)", () => {
       assert.equal(event.actor, "watchdog");
       assert.equal(event.at, NOW);
       assert.match(event.sk, new RegExp(`^${NOW}#`));
-      assert.match(event.message, new RegExp(PAST_CUTOFF));
+      assert.match(event.message, /pickup cutoff 11:29 PM IST\./);
+      assert.equal(event.message.includes(PAST_CUTOFF), false);
     }
     assert.deepEqual(
       new Set(expiredEvents.map((event) => event.pickupId)),
@@ -432,7 +433,8 @@ describe("LastThali minute watchdog (Ticket #10)", () => {
       assert.equal(event.actor, PRIYA.volunteerId);
       assert.equal(event.at, NOW);
       assert.match(event.sk, new RegExp(`^${NOW}#`));
-      assert.match(event.message, /grace; reopened/);
+      assert.match(event.message, /ETA \d{1,2}:\d{2} [AP]M IST \+ grace; reopened/);
+      assert.equal(event.message.includes("2026-12-18T17:"), false);
     }
 
     // Console fallback nudge picks the next deterministic volunteer and hides code.
@@ -444,6 +446,8 @@ describe("LastThali minute watchdog (Ticket #10)", () => {
       assert.equal(payload.volunteerId, ARJUN.volunteerId);
       assert.equal(payload.volunteerName, "Arjun");
       assert.match(payload.text, /Pehle claim karne wala jeetega/);
+      assert.match(payload.text, /Cutoff 12:15 AM IST\./);
+      assert.equal(payload.text.includes(FUTURE_CUTOFF), false);
       assert.equal(JSON.stringify(payload).includes(CODE), false);
     }
     assert.equal(warnings.length, 0);

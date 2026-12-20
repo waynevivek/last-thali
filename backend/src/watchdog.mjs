@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { sendNextVolunteerNudge } from "./notify.mjs";
 import { createDynamoStore } from "./store.mjs";
+import { formatIstTimeLabel } from "./timeFormat.mjs";
 
 // Default grace window after a volunteer's ETA before the watchdog reopens a
 // stalled pickup. Override per-run with `graceMs` or env WATCHDOG_GRACE_MINUTES.
@@ -91,7 +92,10 @@ export function createWatchdog({
           sk: `${atIso}#${newId()}`,
           type: "EXPIRED",
           actor: "watchdog",
-          message: `Pickup expired after listing pickup cutoff ${listing.pickupBy}.`,
+          message: `Pickup expired after listing pickup cutoff ${formatIstTimeLabel(
+            listing.pickupBy,
+            "unknown"
+          )}.`,
           at: atIso,
         };
         const result = await store.expirePickup({
@@ -118,7 +122,10 @@ export function createWatchdog({
         actor: pickup.volunteerId,
         message:
           `Volunteer ${pickup.volunteerName ?? pickup.volunteerId} did not ` +
-          `complete pickup by ETA ${pickup.eta} + grace; reopened for the next volunteer.`,
+          `complete pickup by ETA ${formatIstTimeLabel(
+            pickup.eta,
+            "unknown"
+          )} + grace; reopened for the next volunteer.`,
         at,
       };
       const result = await store.reopenTimedOutPickup({

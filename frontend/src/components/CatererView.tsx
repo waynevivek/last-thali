@@ -308,7 +308,9 @@ export function CatererView({ api, profile, onCreated }: CatererViewProps) {
     const RecognitionCtor =
       speechWindow.SpeechRecognition ?? speechWindow.webkitSpeechRecognition;
     if (!RecognitionCtor) {
-      setError("Browser speech recognition is unavailable. Record a note or type manually.");
+      setError(
+        "Browser speech recognition is unavailable. Use the secondary recorder or type manually."
+      );
       return;
     }
     const recognition = new RecognitionCtor();
@@ -318,7 +320,9 @@ export function CatererView({ api, profile, onCreated }: CatererViewProps) {
     recognition.onend = () => setSpeechListening(false);
     recognition.onerror = () => {
       setSpeechListening(false);
-      setError("Speech recognition failed. Try recording or type manually.");
+      setError(
+        "Speech recognition failed. Try again, use the secondary recorder, or type manually."
+      );
     };
     recognition.onresult = async (event) => {
       const transcript = event.results[0]?.[0]?.transcript?.trim();
@@ -548,7 +552,7 @@ export function CatererView({ api, profile, onCreated }: CatererViewProps) {
         ? "Manual entry"
         : draftMeta?.source === "voice"
           ? "Voice draft"
-          : "Voice note";
+          : "Live voice";
   const showProgress =
     voiceState.stage !== "idle" &&
     voiceState.stage !== "failed" &&
@@ -734,7 +738,7 @@ export function CatererView({ api, profile, onCreated }: CatererViewProps) {
           className={`mode-btn ${mode === "voice" ? "active" : ""}`}
           onClick={switchToVoice}
         >
-          Voice note (15s)
+          Speak live
         </button>
         <button
           ref={manualTabRef}
@@ -869,35 +873,24 @@ export function CatererView({ api, profile, onCreated }: CatererViewProps) {
             )}
 
             <div className="voice-recorder">
-              {recorder.status === "recording" ? (
-                <div className="recorder-live">
-                  <div className="recorder-status">
-                    <span className="rec-dot" aria-hidden="true" />
-                    <strong>Recording… {recorder.remainingSeconds}s left</strong>
-                  </div>
-                  <div className="voice-actions">
-                    <button
-                      type="button"
-                      className="btn-primary"
-                      onClick={recorder.stop}
-                    >
-                      Stop &amp; draft
-                    </button>
-                    <button
-                      type="button"
-                      className="btn-secondary"
-                      onClick={handleCancelRecording}
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                </div>
-              ) : (
+              <div className="speech-live">
+                <label className="field speech-lang">
+                  <span>Recognition language</span>
+                  <select
+                    value={speechLang}
+                    onChange={(e) =>
+                      setSpeechLang(e.target.value as "hi-IN" | "en-IN")
+                    }
+                  >
+                    <option value="hi-IN">Hindi / Hinglish</option>
+                    <option value="en-IN">Indian English</option>
+                  </select>
+                </label>
                 <button
                   type="button"
-                  className={`${draftMeta ? "btn-secondary" : "btn-primary"} record-btn`}
-                  onClick={() => void handleStartRecording()}
-                  disabled={recorder.status === "requesting" || voiceActive}
+                  className="btn-primary record-btn"
+                  onClick={() => void startSpeechRecognition()}
+                  disabled={speechListening || voiceActive}
                 >
                   <svg
                     className="record-icon"
@@ -913,45 +906,91 @@ export function CatererView({ api, profile, onCreated }: CatererViewProps) {
                     />
                   </svg>
                   <span>
-                    {recorder.status === "requesting"
-                      ? "Requesting microphone…"
+                    {speechListening
+                      ? "Listening…"
                       : voiceActive
                         ? "Processing voice note…"
-                        : draftMeta
-                          ? "Record another 15s note"
-                          : "Record 15s voice note"}
+                        : speechLang === "hi-IN"
+                          ? "Speak live (Hinglish)"
+                          : "Speak live (English)"}
                   </span>
                 </button>
-              )}
-              {recorder.status !== "recording" && (
                 <p className="muted voice-hint">
-                  Up to 15 seconds in Hindi, English or Hinglish. Typed entry is
-                  always one tap away.
+                  Uses your browser microphone for an instant Hinglish
+                  transcript — no AWS Transcribe needed.
                 </p>
-              )}
+              </div>
+
               <details className="speech-details">
-                <summary>Use live browser speech instead</summary>
-                <div className="speech-row">
-                  <label className="field speech-lang">
-                    <span>Recognition language</span>
-                    <select
-                      value={speechLang}
-                      onChange={(e) =>
-                        setSpeechLang(e.target.value as "hi-IN" | "en-IN")
-                      }
-                    >
-                      <option value="hi-IN">Hindi / Hinglish</option>
-                      <option value="en-IN">Indian English</option>
-                    </select>
-                  </label>
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    onClick={() => void startSpeechRecognition()}
-                    disabled={speechListening || voiceActive}
-                  >
-                    {speechListening ? "Listening…" : "Speak live"}
-                  </button>
+                <summary>Use AWS Transcribe audio instead</summary>
+                <div className="speech-secondary">
+                  <p className="muted voice-hint">
+                    Requires AWS Transcribe — blocked on Starter accounts
+                  </p>
+                  {recorder.status === "recording" ? (
+                    <div className="recorder-live">
+                      <div className="recorder-status">
+                        <span className="rec-dot" aria-hidden="true" />
+                        <strong>
+                          Recording… {recorder.remainingSeconds}s left
+                        </strong>
+                      </div>
+                      <div className="voice-actions">
+                        <button
+                          type="button"
+                          className="btn-primary"
+                          onClick={recorder.stop}
+                        >
+                          Stop &amp; draft
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          onClick={handleCancelRecording}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        className="btn-secondary record-btn"
+                        onClick={() => void handleStartRecording()}
+                        disabled={
+                          recorder.status === "requesting" || voiceActive
+                        }
+                      >
+                        <svg
+                          className="record-icon"
+                          viewBox="0 0 24 24"
+                          width="20"
+                          height="20"
+                          aria-hidden="true"
+                          focusable="false"
+                        >
+                          <path
+                            d="M12 15a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V22h2v-3.08A7 7 0 0 0 19 12h-2Z"
+                            fill="currentColor"
+                          />
+                        </svg>
+                        <span>
+                          {recorder.status === "requesting"
+                            ? "Requesting microphone…"
+                            : voiceActive
+                              ? "Processing voice note…"
+                              : draftMeta
+                                ? "Record another 15s note"
+                                : "Record 15s voice note"}
+                        </span>
+                      </button>
+                      <p className="muted voice-hint">
+                        Up to 15 seconds in Hindi, English or Hinglish. Typed
+                        entry is always one tap away.
+                      </p>
+                    </>
+                  )}
                 </div>
               </details>
             </div>

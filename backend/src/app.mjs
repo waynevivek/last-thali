@@ -16,6 +16,8 @@ import {
 } from "./notify.mjs";
 import { createVoiceController } from "./voice.mjs";
 import { createHandoffController, matchStatusPath } from "./handoff.mjs";
+import { buildTemplateBriefText } from "./briefText.mjs";
+import { formatIstTimeLabel } from "./timeFormat.mjs";
 
 const CLAIM_PATH = /^\/listings\/([^/]+)\/claims$/;
 const PICKUP_CLAIM_PATH = /^\/pickups\/([^/]+)\/claim$/;
@@ -34,16 +36,6 @@ function randomDeliveryCode() {
 function volunteerPickup(pickup) {
   const { code: _code, shelterId: _shelterId, ...rest } = pickup;
   return rest;
-}
-
-function buildTemplateBriefText({ pickup, listing }) {
-  const address = listing?.address?.trim() || "caterer pickup address";
-  const gate = listing?.gateNote?.trim() ? ` ${listing.gateNote.trim()}.` : "";
-  const cutoff = listing?.pickupBy ? ` Cutoff ${listing.pickupBy}.` : "";
-  return (
-    `Aapko ${pickup.quantity} sealed veg meals ${address} se lene hain.${gate}\n` +
-    `Sealed veg aur prepared-time checklist check karo; shelter par 4-digit code se handoff confirm karo.${cutoff}`
-  );
 }
 
 function withTimeout(promise, ms, abortController) {
@@ -326,7 +318,10 @@ export function createApp({
       sk: `${at}#${newId()}`,
       type: "VOLUNTEER_CLAIMED",
       actor: value.volunteerId,
-      message: `${value.volunteerName} claimed pickup, ETA ${value.eta}.`,
+      message: `${value.volunteerName} claimed pickup, ETA ${formatIstTimeLabel(
+        value.eta,
+        "unknown"
+      )}.`,
       at,
     };
     const result = await store.claimPickup({
@@ -357,9 +352,10 @@ export function createApp({
       const eta = current.eta ?? null;
       const status = current.status ?? "Expired";
       const message = winner
-        ? `Too late: ${winner.name} already claimed this pickup, ETA ${
-            eta ?? "unknown"
-          }.`
+        ? `Too late: ${winner.name} already claimed this pickup, ETA ${formatIstTimeLabel(
+            eta,
+            "unknown"
+          )}.`
         : `Pickup cannot be claimed in status ${status}.`;
 
       return json(409, {

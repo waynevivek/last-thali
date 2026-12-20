@@ -60,8 +60,10 @@ describe("AWS pickup brief writer (Issue #9)", () => {
     const prompt = calls.bedrock.input.messages[0].content[0].text;
     assert.match(prompt, /Royal Orchid Lawn, Gate 2, Rohini/);
     assert.match(prompt, /Ask for Ramesh at service gate/);
-    assert.match(prompt, /2026-12-18T16:30:00.000Z/);
-    assert.match(prompt, /2026-12-18T18:45:00.000Z/);
+    assert.match(prompt, /10:00 PM IST/);
+    assert.match(prompt, /12:15 AM IST/);
+    assert.equal(prompt.includes("2026-12-18T16:30:00.000Z"), false);
+    assert.equal(prompt.includes("2026-12-18T18:45:00.000Z"), false);
     assert.match(prompt, /exactly two crisp, short lines/i);
 
     assert.ok(calls.polly instanceof SynthesizeSpeechCommand);
@@ -125,6 +127,117 @@ describe("AWS pickup brief writer (Issue #9)", () => {
 
     assert.equal(signals.length, 3);
     assert.ok(signals.every((signal) => signal === abortController.signal));
+  });
+
+  it("falls back to deterministic Hinglish text and still synthesizes Kajal neural audio when Bedrock fails", async () => {
+    let pollyCommand;
+    let putCommand;
+    const writer = createAwsBriefWriter({
+      bucket: "last-thali-audio",
+      bedrockClient: {
+        async send() {
+          throw new Error("Operation not allowed");
+        },
+      },
+      pollyClient: {
+        async send(command) {
+          pollyCommand = command;
+          return { AudioStream: Buffer.from("mp3-data") };
+        },
+      },
+      s3Client: {
+        async send(command) {
+          putCommand = command;
+          return {};
+        },
+      },
+      signGetObjectUrl: async (_client, command) =>
+        `https://signed.example/${command.input.Key}`,
+      newId: () => "audio-fallback-text",
+    });
+
+    const result = await writer({ pickup: PICKUP, listing: LISTING });
+
+    assert.equal(result.cached, false);
+    assert.match(result.text, /30 sealed veg meals/);
+    assert.match(result.text, /Royal Orchid Lawn, Gate 2, Rohini/);
+    assert.match(result.text, /Ask for Ramesh at service gate/);
+    assert.match(result.text, /Cutoff 12:15 AM IST\./);
+    assert.equal(result.text.includes("2026-12-18T18:45:00.000Z"), false);
+    assert.equal(
+      result.audioUrl,
+      "https://signed.example/briefs/pickup-1-audio-fallback-text.mp3"
+    );
+    assert.equal(pollyCommand.input.Text, result.text);
+    assert.equal(pollyCommand.input.VoiceId, "Kajal");
+    assert.equal(pollyCommand.input.Engine, "neural");
+    assert.equal(pollyCommand.input.LanguageCode, "hi-IN");
+    assert.equal(putCommand.input.ContentType, "audio/mpeg");
+  });
+
+  it("still synthesizes Polly audio when Bedrock exceeds its internal timeout", async () => {
+    let pollyCalled = false;
+    const writer = createAwsBriefWriter({
+      bucket: "last-thali-audio",
+      bedrockTimeoutMs: 10,
+      bedrockClient: {
+        send() {
+          return new Promise(() => {});
+        },
+      },
+      pollyClient: {
+        async send() {
+          pollyCalled = true;
+          return { AudioStream: Buffer.from("mp3-data") };
+        },
+      },
+      s3Client: { async send() { return {}; } },
+      signGetObjectUrl: async () => "https://signed.example/live.mp3",
+    });
+
+    const startedAt = Date.now();
+    const result = await writer({ pickup: PICKUP, listing: LISTING });
+
+    assert.equal(pollyCalled, true);
+    assert.equal(result.cached, false);
+    assert.equal(result.audioUrl, "https://signed.example/live.mp3");
+    assert.match(result.text, /Cutoff 12:15 AM IST\./);
+    assert.ok(Date.now() - startedAt < 1000);
+  });
+
+  it("replaces raw ISO timestamps in live Bedrock text with readable IST times", async () => {
+    const writer = createAwsBriefWriter({
+      bucket: "last-thali-audio",
+      bedrockClient: {
+        async send() {
+          return {
+            output: {
+              message: {
+                content: [
+                  {
+                    text:
+                      "Gate 2 par aaiye; pickup cutoff 2026-12-18T18:45:00.000Z hai.\n" +
+                      "Sealed veg boxes check karein aur code confirm karein.",
+                  },
+                ],
+              },
+            },
+          };
+        },
+      },
+      pollyClient: {
+        async send() {
+          return { AudioStream: Buffer.from("mp3-data") };
+        },
+      },
+      s3Client: { async send() { return {}; } },
+      signGetObjectUrl: async () => "https://signed.example/live.mp3",
+    });
+
+    const result = await writer({ pickup: PICKUP, listing: LISTING });
+
+    assert.match(result.text, /12:15 AM IST/);
+    assert.equal(result.text.includes("2026-12-18T18:45:00.000Z"), false);
   });
 
   it("keeps the generated text brief when signing its MP3 URL fails", async () => {

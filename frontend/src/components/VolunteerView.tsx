@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { formatIstTimeLabel } from "../formatTime";
 import {
   ApiError,
   type ClaimConflictDetails,
@@ -62,13 +63,7 @@ function defaultEtaInput(): string {
 }
 
 function formatEtaTime(iso: string | null | undefined): string {
-  if (!iso) return "unknown";
-  const ms = Date.parse(iso);
-  if (!Number.isFinite(ms)) return iso;
-  return new Date(ms).toLocaleTimeString([], {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return formatIstTimeLabel(iso, "unknown");
 }
 
 function etaLabelFromInput(value: string): string {
