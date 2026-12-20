@@ -7,7 +7,6 @@
 A caterer speaks in Hinglish. AI drafts a safe listing, the caterer confirms it, shelters reserve meals atomically, and DynamoDB picks exactly one volunteer — with a 4-digit code to verify the handoff.
 
 [![CI](https://github.com/waynevivek/last-thali/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/waynevivek/last-thali/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-15803d.svg)](LICENSE)
 [![Node 22+](https://img.shields.io/badge/node-22%2B-5FA04E.svg)](https://nodejs.org/)
 [![AWS SAM](https://img.shields.io/badge/AWS-SAM-FF9900.svg)](backend/template.yaml)
 [![Region: ap-south-1](https://img.shields.io/badge/AWS%20Region-ap--south--1-232F3E.svg)](backend/template.yaml)
@@ -294,7 +293,6 @@ last-thali/
 │   ├── assets/                  # real screenshots used in this README
 │   └── agents/                  # issue tracker, triage label, and domain workflow notes
 ├── DESIGN.md                    # design tokens and component specs
-├── LICENSE                      # MIT
 └── README.md
 ```
 
@@ -374,7 +372,3 @@ Issues and pull requests are welcome. Please keep changes small and test-backed:
 ## Author
 
 Built by **[Vivek Yadav](https://github.com/waynevivek)** for Winter Hacks 2026.
-
-## License
-
-[MIT](LICENSE) © 2026 Vivek Yadav
