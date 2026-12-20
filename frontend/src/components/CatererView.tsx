@@ -690,34 +690,36 @@ export function CatererView({ api, profile, onCreated }: CatererViewProps) {
     <section className="card caterer-card" aria-labelledby="caterer-title">
       <div className="section-head">
         <div>
-          <h2 id="caterer-title">Post surplus meals</h2>
+          <div className="caterer-title-row">
+            <h2 id="caterer-title">Post surplus meals</h2>
+            <div className="head-chips">
+              {restoredDraftHint && (
+                <>
+                  <span className="draft-restored" role="status">
+                    Restored draft
+                  </span>
+                  <button
+                    type="button"
+                    className="link-btn start-fresh-btn"
+                    onClick={handleStartFresh}
+                  >
+                    Start fresh
+                  </button>
+                </>
+              )}
+              <span
+                className={`pill ${
+                  draftMeta?.source === "sample" ? "pill-sample" : "pill-muted"
+                }`}
+              >
+                {headerPill}
+              </span>
+            </div>
+          </div>
           <p className="muted">
             Speak in Hinglish for 15 seconds. AI drafts the listing; you check
             highlighted fields and confirm the safety checklist.
           </p>
-        </div>
-        <div className="head-chips">
-          {restoredDraftHint && (
-            <>
-              <span className="draft-restored" role="status">
-                Restored draft
-              </span>
-              <button
-                type="button"
-                className="link-btn start-fresh-btn"
-                onClick={handleStartFresh}
-              >
-                Start fresh
-              </button>
-            </>
-          )}
-          <span
-            className={`pill ${
-              draftMeta?.source === "sample" ? "pill-sample" : "pill-muted"
-            }`}
-          >
-            {headerPill}
-          </span>
         </div>
       </div>
 

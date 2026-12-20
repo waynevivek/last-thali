@@ -690,12 +690,32 @@ audio {
   gap: 12px;
 }
 
-.head-chips {
+.caterer-title-row {
   display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.head-chips {
+  display: inline-flex;
   align-items: center;
   justify-content: flex-end;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 4px 6px;
+}
+
+.head-chips .draft-restored,
+.head-chips .pill {
+  padding: 3px 8px;
+  line-height: 1.25;
+}
+
+.head-chips .link-btn {
+  min-height: 0;
+  padding: 3px 4px;
+  line-height: 1.25;
 }
 
 .draft-restored {
@@ -982,7 +1002,7 @@ audio {
 .speech-live {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 12px;
 }
 
 .speech-secondary {
@@ -992,20 +1012,8 @@ audio {
   padding: 4px 0 2px;
 }
 
-.speech-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 8px;
-  padding: 4px 0 2px;
-}
-
 .speech-lang {
-  flex: 1 1 180px;
-}
-
-.speech-row .btn-secondary {
-  flex: 0 1 auto;
+  flex: none;
 }
 
 .manual-details {
